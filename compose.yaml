@@ -1,0 +1,20 @@
+name: localbrowser
+
+services:
+  gateway:
+    build: ./gateway
+    env_file: .env
+    environment:
+      MCP_PORT: 8787
+      BRIDGE_PORT: 8788
+    ports:
+      # Loopback only. tailscale serve fronts the MCP port; the bridge port is for the extension alone.
+      - "127.0.0.1:${MCP_PORT:-8787}:8787"
+      - "127.0.0.1:${BRIDGE_PORT:-8788}:8788"
+    volumes:
+      - ${POLICY_FILE:-./policy.yaml}:/config/policy.yaml:ro
+      - gateway-data:/data
+    restart: unless-stopped
+
+volumes:
+  gateway-data:

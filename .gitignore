@@ -1,0 +1,35 @@
+# Desktop clutter
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Secrets and credentials. Commit a .env.example instead.
+.env
+.env.*
+!.env.example
+!.env.sample
+!.env.template
+*.pem
+*.key
+*.p12
+*.pfx
+.netrc
+credentials.json
+
+# Build output and dependencies
+node_modules/
+dist/
+
+# Local policy and logs
+policy.yaml
+.build/
+
+# The agent example keeps its secrets and state beside it
+examples/opencode/.env
+examples/opencode/llama-key
+examples/opencode/state/
+examples/opencode/work/
+
+# Python bytecode
+__pycache__/
+*.pyc

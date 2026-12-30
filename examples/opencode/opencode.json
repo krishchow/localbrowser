@@ -1,0 +1,77 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "browser",
+  "model": "local/qwen3.5-4b",
+  "enabled_providers": [
+    "local"
+  ],
+  "share": "disabled",
+  "update": "disable",
+  "websearch": false,
+  "automations": false,
+  "snapshots": false,
+  "providers": {
+    "local": {
+      "name": "Local llama.cpp",
+      "package": "@opencode/ai/providers/openai-compatible",
+      "settings": {
+        "baseURL": "http://127.0.0.1:8080/v1",
+        "apiKey": "{file:/run/secrets/llama-key}"
+      },
+      "models": {
+        "qwen3.5-4b": {
+          "name": "Qwen 3.5 4B (local)",
+          "limit": {
+            "context": 131072,
+            "output": 8192
+          },
+          "capabilities": {
+            "tools": true
+          }
+        }
+      }
+    }
+  },
+  "mcp": {
+    "servers": {
+      "gw": {
+        "type": "remote",
+        "url": "http://127.0.0.1:8787/mcp",
+        "headers": {
+          "Authorization": "Bearer {env:GATEWAY_AGENT_TOKEN}"
+        },
+        "oauth": false,
+        "codemode": false
+      }
+    }
+  },
+  "agents": {
+    "browser": {
+      "description": "Drives a browser session on the user's machine through the gateway's tools.",
+      "mode": "primary",
+      "model": "local/qwen3.5-4b",
+      "system": "You operate a web browser for the user through the gw_browser_* tools. You have no other tools.\n\nHow to work:\n- Call gw_browser_snapshot to see the page. Elements have refs like e12.\n- To act on an element, pass both a short description of it and its exact ref from the latest snapshot.\n- After a click, a navigation or typing, take a new snapshot before acting again. Old refs are invalid.\n- Do one thing at a time. Never guess a ref or a URL you have not seen.\n- If a tool call is denied or a site refuses automated access, stop and say so. Do not try another way around it.\n- Never submit a form, place an order or pay unless the task says to.\n\nWhen you have the answer, reply with it in plain text and stop.",
+      "permissions": [
+        {
+          "action": "*",
+          "resource": "*",
+          "effect": "deny"
+        },
+        {
+          "action": "gw_*",
+          "resource": "*",
+          "effect": "allow"
+        }
+      ]
+    },
+    "title": {
+      "model": "local/qwen3.5-4b"
+    },
+    "summary": {
+      "model": "local/qwen3.5-4b"
+    },
+    "compaction": {
+      "model": "local/qwen3.5-4b"
+    }
+  }
+}

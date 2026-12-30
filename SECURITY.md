@@ -1,0 +1,57 @@
+# Security
+
+localbrowser lets a program act in a browser you are signed in to. Read this before you use it.
+
+## What it is for
+
+One person, on their own machine, letting their own assistants read and act on web pages, with
+that person deciding what is allowed. It is not a service for other people, and it is not a way
+to make automated traffic look human.
+
+## What it will not do
+
+- **No evasion.** No stealth, fingerprint changes, proxy rotation or challenge solving. A site
+  that refuses automated agents stays refused, and the tools say so.
+- **No decisions by the agent.** An approval or a sign-off is answered by a person, in the
+  browser or in the client they are sitting at.
+
+## What protects you
+
+- **Loopback only.** The gateway publishes on `127.0.0.1`. The extension's socket must never be
+  exposed; the MCP port may be put behind `tailscale serve`.
+- **Two tokens.** The caller token can open sessions and start tasks. The agent token can only
+  use browser tools on the session a task gave it.
+- **The extension pairs with the gateway** by a shared secret, checked in both directions, and
+  the gateway accepts only that extension's origin.
+- **Policy before every call**, and again when an action lands on another site: allow, ask,
+  ask every time, sign-off, or deny.
+- **Sign-off on actions that commit**, enforced by the gateway from what it reads on the page,
+  not left to the agent to ask for.
+- **Script tools are off.** `browser_evaluate` and `browser_run_code_unsafe` are not listed
+  unless you turn them on, and the default policy denies them.
+- **Stop.** One button detaches every session.
+- **Audit log** of every call and decision, with typed text left out.
+
+## What does not protect you
+
+- **A caller is trusted to show you its forms.** With `prompt_in_client` on (the default), a
+  caller that can show MCP forms gets each prompt as well as Chrome. A client configured to
+  answer forms by itself, or anything else holding the caller token, can then approve its own
+  actions. Set `prompt_in_client: false` to keep every decision in Chrome.
+- **Anything with the caller token can use your signed-in browser** within the policy. Treat it
+  like a password.
+- **A page can lie to the sign-off.** The form's destination and values are read by script in
+  the page's own world. The picture in the prompt is not.
+- **The sign-off has gaps**, listed under Known limits in the README. It lowers the chance of an
+  unreviewed commit; it does not remove it.
+- **Page content reaches the client**, including the value of a filled password field in a
+  snapshot. Do not let an agent you do not trust read pages you would not show it.
+- **Prompt injection.** A page can contain text written to steer the agent. The policy and the
+  sign-off limit what a steered agent can do; they do not stop it from being steered.
+- **The debugger permission.** The extension holds Chrome's `debugger` permission, as the
+  upstream Playwright Extension does. Chrome shows its debugging bar while a session is attached.
+
+## Reporting a problem
+
+Please report a vulnerability privately through GitHub's "Report a vulnerability" on this
+repository's Security tab, not in a public issue.

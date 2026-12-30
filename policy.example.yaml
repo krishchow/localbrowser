@@ -1,0 +1,63 @@
+# Copy to policy.yaml and restart the gateway. An empty or missing policy.yaml means these same defaults.
+#
+# For every browser tool call the gateway takes the page it acts on (or, for a navigation, the
+# page it goes to) and checks the rules in order. The first rule that matches decides:
+#
+#   allow       run it
+#   ask         prompt in the browser; "allow for this session" is remembered for that site
+#   ask-always  prompt on every call
+#   review      hold this one action until the user has signed it off against what the gateway
+#               read from the page; needs `actions` or `targets`
+#   deny        refuse
+#
+# A rule matches when every field it has matches:
+#   roles  caller (you and your assistants) and/or agent (OpenCode on the agent host)
+#   sites  host names: "example.com", "*.example.com" (also matches example.com), "*"
+#   urls   regular expressions against the full URL, case-insensitive
+#   tools  classes read | navigate | act | code, tool names, or all
+#   actions  what the action does, read from the page by the gateway:
+#              submit          submits a form by POST
+#              sensitive-form  submits a form that holds a password or payment-card field
+#              upload          gives the page files
+#              dialog          accepts a dialog the page opened
+#              uninspected     the gateway could not read the element it acts on
+#   targets  regular expressions against the label of the element acted on, case-insensitive
+
+default: ask
+approval_timeout_seconds: 120
+# How long session_review waits for the user.
+review_timeout_seconds: 600
+# Also put each prompt to the caller's own MCP client as a form, when it can show one (Claude Code
+# in a terminal). The first answer counts. false keeps every decision in Chrome: choose that if a
+# caller's client could answer forms without showing them to you.
+prompt_in_client: true
+
+rules:
+  # Script in a signed-in page can do anything the page can. Needs ENABLE_CODE_TOOLS=true as well.
+  - tools: [code]
+    effect: deny
+
+  # Actions that commit something: the user signs each one off, with the form's values and a
+  # picture of the page in the prompt. A search form (GET) is not held.
+  - tools: [act]
+    actions: [submit, sensitive-form, upload, dialog, uninspected]
+    effect: review
+  - tools: [act]
+    targets: ['^(send|delete|remove|pay|buy|purchase|place (my |your |the )?order|order now|confirm|publish|post|transfer|unsubscribe|book now|donate|submit|check ?out)\b']
+    effect: review
+
+  # Pages where a click can spend money or change an account: confirm each action.
+  - tools: [act]
+    urls: ['checkout|payment|billing|/pay\b|place-?order|/account|/settings|login|sign-?in|password|oauth|bank|wallet']
+    effect: ask-always
+
+  # Examples to adapt:
+  # - roles: [caller]          # trust the caller's own clicks, keep the sign-off for the agent
+  #   actions: [submit]
+  #   effect: allow            # put this above the review rules: the first match wins
+  # - sites: ["*.wikipedia.org", "developer.mozilla.org"]
+  #   tools: [read, navigate]
+  #   effect: allow
+  # - roles: [agent]
+  #   sites: ["*.mybank.example"]
+  #   effect: deny

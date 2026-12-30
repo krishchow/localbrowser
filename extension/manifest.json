@@ -1,0 +1,38 @@
+{
+  "manifest_version": 3,
+  "name": "localbrowser bridge",
+  "version": "0.8.0",
+  "description": "Fork of the Playwright Extension that connects this browser to the localbrowser gateway on a loopback port.",
+  "permissions": [
+    "debugger",
+    "activeTab",
+    "tabs",
+    "tabGroups",
+    "storage",
+    "alarms",
+    "notifications"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "lib/background.mjs",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "localbrowser bridge",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAtr8BHIsAmwy4QLKstyDZQVGtHlz0/J2XKyZ4vFCyfjSalcOjKpJqP+X49MwFzLmrVu8Me9GCYPYTERkHObepgVhzcsJ7HWg0jY6uA9pAN6UDaqTBNCkZKZKbssdsHBRrLBn3/iqlG5xHDeQkLfuyAw2DI+l3yYV/Nzm76+9GaQKAsSgfvCJp8bButN4w1dZMp9bb84JulEZwH5IqeaSxmiuQ2EGS96+as57PCUXd7gdDg9nMff2UAuXzoOL09bX34KpAsJ4QiR5hV0KNz0OmGgotNPZh+hkDBYN/k3JxyMqV6vNM0ZvC7WCmbVHwmuDIIGEdKvMzY68vYXRZe8cPFQIDAQAB"
+}

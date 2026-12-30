@@ -1,0 +1,21 @@
+# Policy for gateway/test/e2e.ts: the defaults, a short timeout, and one site allowed outright.
+default: ask
+approval_timeout_seconds: 8
+rules:
+  - tools: [code]
+    effect: deny
+  - tools: [act]
+    actions: [submit, sensitive-form, upload, dialog, uninspected]
+    effect: review
+  - tools: [act]
+    targets: ['^(send|delete|remove|pay|buy|purchase|place (my |your |the )?order|order now|confirm|publish|post|transfer|unsubscribe|book now|donate|submit|check ?out)\b']
+    effect: review
+  - tools: [act]
+    urls: ['checkout|payment|billing|/pay\b|place-?order|/account|/settings|login|sign-?in|password|oauth|bank|wallet']
+    effect: ask-always
+  - sites: [example.org]
+    tools: [read, navigate]
+    effect: allow
+  # The order page that the test serves itself.
+  - sites: ['127.0.0.1']
+    effect: allow

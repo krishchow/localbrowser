@@ -1,0 +1,164 @@
+// Decides, for one tool call on one page, whether it runs, needs the user's approval, or is refused.
+//
+// Rules are checked in order and the first match wins. A rule matches when the role, the tool
+// and the page all match. `ask` can be answered "for this session", which the gateway remembers
+// per site; `ask-always` is asked on every call. `review` holds the action until the user has
+// signed it off against what the gateway read from the page (see action.ts).
+
+import { readFileSync } from 'node:fs';
+
+import { parse } from 'yaml';
+
+import { ACTION_KINDS } from './action.ts';
+
+export type Role = 'caller' | 'agent';
+export type Effect = 'allow' | 'ask' | 'ask-always' | 'review' | 'deny';
+export type ToolClass = 'read' | 'navigate' | 'act' | 'code';
+
+export type Rule = {
+  roles?: Role[];
+  // Host patterns: "example.com", "*.example.com" (also matches example.com), or "*".
+  sites?: string[];
+  // Regular expressions tested against the full URL, case-insensitive.
+  urls?: string[];
+  // Tool classes, tool names, or "all".
+  tools?: string[];
+  // What the action does, as the gateway read it from the page: see ACTION_KINDS in action.ts.
+  actions?: string[];
+  // Regular expressions tested against the label of the element the action targets, case-insensitive.
+  targets?: string[];
+  effect: Effect;
+};
+
+export type Policy = {
+  default: Effect;
+  approval_timeout_seconds: number;
+  review_timeout_seconds: number;
+  // Also put prompts to the caller's own MCP client as a form, when it can show one.
+  prompt_in_client: boolean;
+  rules: Rule[];
+};
+
+export type Decision = { effect: Effect, rule: number | 'default' };
+
+// A button whose label starts with one of these commits something even when it is not in a form.
+export const COMMIT_LABELS = '^(send|delete|remove|pay|buy|purchase|place (my |your |the )?order|order now|confirm|publish|post|transfer|unsubscribe|book now|donate|submit|check ?out)\\b';
+
+const CODE_TOOLS = new Set(['browser_evaluate', 'browser_run_code_unsafe']);
+const NAVIGATE_TOOLS = new Set(['browser_navigate', 'browser_navigate_back', 'browser_tabs']);
+
+export const DEFAULT_POLICY: Policy = {
+  default: 'ask',
+  approval_timeout_seconds: 120,
+  review_timeout_seconds: 600,
+  prompt_in_client: true,
+  rules: [
+    // Arbitrary script in a signed-in page can do anything the page can.
+    { tools: ['code'], effect: 'deny' },
+    // Actions that commit something: the user signs each one off against the page.
+    { tools: ['act'], actions: ['submit', 'sensitive-form', 'upload', 'dialog', 'uninspected'], effect: 'review' },
+    { tools: ['act'], targets: [COMMIT_LABELS], effect: 'review' },
+    // Pages where a click can spend money or change an account: confirm each action.
+    { tools: ['act'], urls: ['checkout|payment|billing|/pay\\b|place-?order|/account|/settings|login|sign-?in|password|oauth|bank|wallet'], effect: 'ask-always' },
+  ],
+};
+
+export function toolClass(tool: string, readOnly: boolean): ToolClass {
+  if (CODE_TOOLS.has(tool))
+    return 'code';
+  if (NAVIGATE_TOOLS.has(tool))
+    return 'navigate';
+  return readOnly ? 'read' : 'act';
+}
+
+// The unit that an approval "for this session" covers.
+export function siteOf(url: string): string {
+  try {
+    const parsed = new URL(url);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+      return parsed.protocol === 'about:' ? 'about:blank' : parsed.protocol;
+    return parsed.hostname.replace(/^www\./, '');
+  } catch {
+    return 'invalid-url';
+  }
+}
+
+export function loadPolicy(path: string | undefined): Policy {
+  if (!path)
+    return DEFAULT_POLICY;
+  let text: string;
+  try {
+    text = readFileSync(path, 'utf8');
+  } catch (error: any) {
+    if (error.code === 'ENOENT')
+      return DEFAULT_POLICY;
+    throw error;
+  }
+  if (!text.trim())
+    return DEFAULT_POLICY;
+  return validatePolicy(parse(text));
+}
+
+export function validatePolicy(raw: any): Policy {
+  const effects: Effect[] = ['allow', 'ask', 'ask-always', 'review', 'deny'];
+  if (!raw || typeof raw !== 'object')
+    throw new Error('policy: the file must be a mapping');
+  const policy: Policy = {
+    default: raw.default ?? DEFAULT_POLICY.default,
+    approval_timeout_seconds: raw.approval_timeout_seconds ?? DEFAULT_POLICY.approval_timeout_seconds,
+    review_timeout_seconds: raw.review_timeout_seconds ?? DEFAULT_POLICY.review_timeout_seconds,
+    prompt_in_client: raw.prompt_in_client ?? DEFAULT_POLICY.prompt_in_client,
+    rules: raw.rules ?? [],
+  };
+  if (!effects.includes(policy.default) || policy.default === 'review')
+    throw new Error(`policy: default must be one of ${effects.filter(effect => effect !== 'review').join(', ')}`);
+  if (typeof policy.prompt_in_client !== 'boolean')
+    throw new Error('policy: prompt_in_client must be true or false');
+  if (!Array.isArray(policy.rules))
+    throw new Error('policy: rules must be a list');
+  policy.rules.forEach((rule, index) => {
+    if (!effects.includes(rule.effect))
+      throw new Error(`policy: rule ${index + 1} needs an effect (${effects.join(', ')})`);
+    for (const pattern of [...rule.urls ?? [], ...rule.targets ?? []])
+      new RegExp(pattern);
+    for (const kind of rule.actions ?? []) {
+      if (!(ACTION_KINDS as readonly string[]).includes(kind))
+        throw new Error(`policy: rule ${index + 1} has an unknown action "${kind}" (${ACTION_KINDS.join(', ')})`);
+    }
+    // A review is about one action on one element, so the rule must say which.
+    if (rule.effect === 'review' && !rule.actions?.length && !rule.targets?.length)
+      throw new Error(`policy: rule ${index + 1} has the effect review, so it needs actions or targets`);
+  });
+  return policy;
+}
+
+export function decide(policy: Policy, call: { role: Role, tool: string, readOnly: boolean, url: string, action?: { kinds: string[], label: string } }): Decision {
+  const cls = toolClass(call.tool, call.readOnly);
+  const site = siteOf(call.url);
+  for (const [index, rule] of policy.rules.entries()) {
+    if (rule.roles && !rule.roles.includes(call.role))
+      continue;
+    if (rule.tools && !rule.tools.some(tool => tool === 'all' || tool === cls || tool === call.tool))
+      continue;
+    if (rule.sites && !rule.sites.some(pattern => siteMatches(pattern, site)))
+      continue;
+    if (rule.urls && !rule.urls.some(pattern => new RegExp(pattern, 'i').test(call.url)))
+      continue;
+    // Without a reading of the page there is nothing for these two to match.
+    if (rule.actions && !rule.actions.some(kind => call.action?.kinds.includes(kind)))
+      continue;
+    if (rule.targets && !(call.action?.label && rule.targets.some(pattern => new RegExp(pattern, 'i').test(call.action!.label))))
+      continue;
+    return { effect: rule.effect, rule: index + 1 };
+  }
+  return { effect: policy.default, rule: 'default' };
+}
+
+function siteMatches(pattern: string, site: string): boolean {
+  const wanted = pattern.toLowerCase().replace(/^www\./, '');
+  if (wanted === '*')
+    return true;
+  if (wanted.startsWith('*.'))
+    return site === wanted.slice(2) || site.endsWith(wanted.slice(1));
+  return site === wanted;
+}

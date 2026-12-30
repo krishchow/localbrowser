@@ -1,0 +1,273 @@
+// What a browser action is about to do, read by the gateway from the page itself.
+//
+// The policy uses it to decide whether the user must sign off, and the review prompt shows it
+// next to the agent's own description, so the user is not asked to trust that description.
+// It is read with script in the page's own world, so a hostile page could lie to it; the
+// screenshot is taken by the browser and does not depend on the page's script.
+
+import type { Locator, Page } from 'playwright';
+import type { Rule } from './policy.ts';
+
+export const ACTION_KINDS = ['submit', 'sensitive-form', 'upload', 'dialog', 'uninspected'] as const;
+// submit          submits a form with method POST
+// sensitive-form  submits a form that holds a password or payment-card field
+// upload          gives the page files
+// dialog          accepts a dialog the page opened ("Are you sure?")
+// uninspected     the gateway could not read the element the action targets
+export type ActionKind = typeof ACTION_KINDS[number];
+
+export type FormField = { name: string, type: string, value: string };
+
+export type ActionFacts = {
+  // "Click", "Type and press Enter", "Press Enter", ...
+  verb: string;
+  kinds: ActionKind[];
+  // The target's label, '' when there is no target.
+  label: string;
+  target?: { tag: string, type: string };
+  form?: { method: string, action: string, fields: FormField[], hidden: number, more: number };
+  // What the tool itself types or uploads. A value for a password field is never included.
+  input?: string;
+};
+
+export type Inspection = { facts: ActionFacts, locator?: Locator };
+
+export type Screenshot = {
+  // JPEG, base64. One image pixel per CSS pixel.
+  data: string;
+  width: number;
+  height: number;
+  // The target, in the same pixels. Absent when there is none or it is off screen.
+  box?: { x: number, y: number, width: number, height: number };
+};
+
+// Everything the prompt shows that the gateway itself established.
+export type Evidence = {
+  facts?: ActionFacts;
+  reasons: string[];
+  // The client's own words: unverified.
+  claim?: string;
+  screenshot?: Screenshot;
+};
+
+type Probe = {
+  tag: string;
+  type: string;
+  label: string;
+  submits: boolean;
+  method: string;
+  action: string;
+  fields: FormField[];
+  hidden: number;
+  more: number;
+  sensitive: boolean;
+};
+
+const REF = /^(f\d+)?e\d+$/;
+
+// Runs in the page. It must not use anything outside its own body. Attributes are read with
+// getAttribute because a control named "action" or "method" shadows the form's own property.
+function probe(el: Element, enter: boolean): Probe {
+  const clean = (value: unknown) => String(value ?? '').replace(/\s+/g, ' ').trim();
+  const cut = (value: unknown, length: number) => {
+    const text = clean(value);
+    return text.length > length ? `${text.slice(0, length)}…` : text;
+  };
+  const attribute = (node: Element, name: string) => clean(node.getAttribute(name));
+  const tag = el.tagName.toLowerCase();
+  const type = attribute(el, 'type').toLowerCase();
+  const isButtonInput = tag === 'input' && ['submit', 'button', 'reset', 'image'].includes(type);
+  const typed = tag === 'textarea' || tag === 'select' || (tag === 'input' && !isButtonInput);
+  const labels = (el as HTMLInputElement).labels;
+  const label = cut(attribute(el, 'aria-label')
+    || (typed ? clean(labels?.[0]?.innerText) || attribute(el, 'placeholder') || attribute(el, 'name') : '')
+    || (isButtonInput ? clean((el as HTMLInputElement).value) || attribute(el, 'alt') : '')
+    || (typed ? '' : clean((el as HTMLElement).innerText))
+    || attribute(el, 'title') || attribute(el, 'alt') || attribute(el, 'name'), 120);
+
+  const submitter = el.closest('button, input[type=submit], input[type=image]');
+  const form = (submitter as HTMLButtonElement | null)?.form ?? (el as HTMLInputElement).form ?? el.closest('form');
+  let submits = false;
+  if (form && submitter) {
+    const submitterType = attribute(submitter, 'type').toLowerCase();
+    submits = submitter.tagName === 'INPUT' || (submitterType !== 'button' && submitterType !== 'reset');
+  } else if (form && enter) {
+    // Enter in a one-line field submits its form.
+    submits = tag === 'input' && !['checkbox', 'radio', 'file', 'button', 'reset', 'range', 'color'].includes(type);
+  }
+  const result: Probe = { tag, type, label, submits, method: '', action: '', fields: [], hidden: 0, more: 0, sensitive: false };
+  if (!form || !submits)
+    return result;
+
+  const method = (attribute(submitter ?? form, 'formmethod') || attribute(form, 'method') || 'get').toLowerCase();
+  result.method = method === 'post' || method === 'dialog' ? method : 'get';
+  const target = (submitter && submitter.hasAttribute('formaction') ? attribute(submitter, 'formaction') : attribute(form, 'action'));
+  try {
+    result.action = new URL(target, document.baseURI).href;
+  } catch {
+    result.action = target;
+  }
+  for (const control of Array.from(form.querySelectorAll('input, select, textarea')) as (HTMLInputElement & HTMLSelectElement)[]) {
+    const controlTag = control.tagName.toLowerCase();
+    const controlType = controlTag === 'input' ? attribute(control, 'type').toLowerCase() || 'text' : controlTag;
+    const name = attribute(control, 'name');
+    const autocomplete = attribute(control, 'autocomplete').toLowerCase();
+    const card = /^cc-/.test(autocomplete) || /card.?(number|num|no)\b|cvv|cvc/i.test(name);
+    const secret = controlType === 'password' || card || /password|one-time-code/.test(autocomplete) || /pass(word|wd)|ssn|otp/i.test(name);
+    if (controlType === 'password' || card)
+      result.sensitive = true;
+    if (['submit', 'button', 'reset', 'image'].includes(controlType))
+      continue;
+    if (controlType === 'hidden') {
+      result.hidden++;
+      continue;
+    }
+    if ((controlType === 'checkbox' || controlType === 'radio') && !control.checked)
+      continue;
+    let value = controlType === 'file' ? Array.from(control.files ?? []).map(file => file.name).join(', ')
+      : controlTag === 'select' ? Array.from(control.selectedOptions).map(option => clean(option.textContent)).join(', ')
+        : String(control.value ?? '');
+    if (controlType === 'checkbox' || controlType === 'radio')
+      value = value && value !== 'on' ? `checked (${value})` : 'checked';
+    else if (secret && value)
+      value = `not shown (${value.length} characters)`;
+    if (result.fields.length >= 30) {
+      result.more++;
+      continue;
+    }
+    result.fields.push({
+      name: cut(name || attribute(control, 'aria-label') || clean(control.labels?.[0]?.innerText) || attribute(control, 'placeholder') || control.id || controlType, 60),
+      type: controlType,
+      value: cut(value, 160),
+    });
+  }
+  return result;
+}
+
+function factsFrom(verb: string, found: Probe, input?: string): ActionFacts {
+  const kinds: ActionKind[] = [];
+  if (found.submits && found.method === 'post')
+    kinds.push('submit');
+  if (found.submits && found.sensitive)
+    kinds.push('sensitive-form');
+  return {
+    verb,
+    kinds,
+    label: found.label,
+    target: { tag: found.tag, type: found.type },
+    form: found.submits ? { method: found.method, action: found.action, fields: found.fields, hidden: found.hidden, more: found.more } : undefined,
+    input: input === undefined ? undefined : found.type === 'password' ? `not shown (${input.length} characters)` : input.slice(0, 300),
+  };
+}
+
+const uninspected = (verb: string, label = ''): ActionFacts => ({ verb, kinds: ['uninspected'], label });
+
+// Undefined means the action has nothing a rule could look at: a scroll key, a hover, or a
+// target that is no longer on the page (the tool then fails by itself).
+export async function inspectAction(page: Page | undefined, tool: string, args: Record<string, unknown>): Promise<Inspection | undefined> {
+  if (!page)
+    return undefined;
+  if (tool === 'browser_file_upload') {
+    const paths = Array.isArray(args.paths) ? args.paths.map(String) : [];
+    if (!paths.length)
+      return undefined;
+    return { facts: { verb: `Upload ${paths.length === 1 ? 'a file' : `${paths.length} files`}`, kinds: ['upload'], label: '', input: paths.map(path => path.split('/').pop()).join(', ').slice(0, 300) } };
+  }
+  if (tool === 'browser_handle_dialog') {
+    if (args.accept !== true)
+      return undefined;
+    return { facts: { verb: 'Accept the dialog the page opened', kinds: ['dialog'], label: '', input: typeof args.promptText === 'string' ? args.promptText.slice(0, 300) : undefined } };
+  }
+  if (tool === 'browser_press_key') {
+    const key = String(args.key ?? '');
+    if (key !== 'Enter' && key !== ' ' && key !== 'Space')
+      return undefined;
+    const verb = key === 'Enter' ? 'Press Enter' : 'Press Space';
+    try {
+      // With nothing focused the key goes to the page as a whole: no element to judge.
+      const found = await page.evaluate(`(el => el && el !== document.body ? (${probe.toString()})(el, ${key === 'Enter'}) : null)(document.activeElement)`) as Probe | null;
+      return found ? { facts: factsFrom(verb, found) } : undefined;
+    } catch {
+      return { facts: uninspected(verb) };
+    }
+  }
+  if (tool !== 'browser_click' && tool !== 'browser_type')
+    return undefined;
+  const target = typeof args.target === 'string' ? args.target : '';
+  if (!target)
+    return undefined;
+  const submit = tool === 'browser_type' && args.submit === true;
+  const verb = tool === 'browser_type' ? (submit ? 'Type and press Enter' : 'Type') : args.doubleClick === true ? 'Double-click' : 'Click';
+  const input = tool === 'browser_type' ? String(args.text ?? '') : undefined;
+  const isRef = REF.test(target);
+  let locator: Locator;
+  try {
+    locator = (isRef ? page.locator(`aria-ref=${target}`) : page.locator(target)).first();
+    if (await locator.count() === 0)
+      return isRef ? undefined : { facts: uninspected(verb) };
+  } catch {
+    return isRef ? undefined : { facts: uninspected(verb) };
+  }
+  try {
+    const found = await locator.evaluate(probe, submit, { timeout: 3000 });
+    return { facts: factsFrom(verb, found, input), locator };
+  } catch {
+    return { facts: uninspected(verb), locator };
+  }
+}
+
+// What a rule may match on. Typing into a field commits nothing, whatever the field is called,
+// so its label is left out; typing and pressing Enter is judged like the key press it ends with.
+export function actionOf(inspection: Inspection | undefined): { kinds: string[], label: string } | undefined {
+  return inspection && { kinds: inspection.facts.kinds, label: inspection.facts.verb === 'Type' ? '' : inspection.facts.label };
+}
+
+// Two inspections of the same action on an unchanged page give the same string.
+export function fingerprint(facts: ActionFacts | undefined): string {
+  return JSON.stringify(facts ? [facts.verb, facts.kinds, facts.label, facts.target, facts.form] : null);
+}
+
+export function reasonsFor(facts: ActionFacts, rule: Rule | undefined): string[] {
+  const reasons: string[] = [];
+  const listed = (kind: ActionKind) => facts.kinds.includes(kind) && (!rule?.actions || rule.actions.includes(kind));
+  if (listed('submit'))
+    reasons.push(`It submits a form to ${shortUrl(facts.form?.action ?? '')}.`);
+  if (listed('sensitive-form'))
+    reasons.push('The form holds a password or payment-card field.');
+  if (listed('upload'))
+    reasons.push('It gives the page files from this machine.');
+  if (listed('dialog'))
+    reasons.push('It accepts a dialog the page opened, which usually confirms something.');
+  if (listed('uninspected'))
+    reasons.push('The gateway could not read the element this acts on, so it cannot tell what it does.');
+  if (rule?.targets?.some(pattern => new RegExp(pattern, 'i').test(facts.label)))
+    reasons.push(`Its label, “${facts.label}”, is one the policy wants signed off.`);
+  return reasons;
+}
+
+export function shortUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    return `${parsed.host}${parsed.pathname}`.slice(0, 120);
+  } catch {
+    return url.slice(0, 120) || 'this page';
+  }
+}
+
+// A picture of the page as it is now, with where the target sits. Undefined when the browser
+// does not produce one in time, for example for a window that is not being drawn.
+export async function capture(page: Page | undefined, locator?: Locator): Promise<Screenshot | undefined> {
+  if (!page)
+    return undefined;
+  try {
+    if (locator)
+      await locator.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
+    const size = await page.evaluate('({ width: innerWidth, height: innerHeight })') as { width: number, height: number };
+    const image = await page.screenshot({ type: 'jpeg', quality: 60, scale: 'css', timeout: 5000 });
+    const box = locator ? await locator.boundingBox({ timeout: 2000 }).catch(() => null) : null;
+    const onScreen = box && box.width > 0 && box.height > 0 && box.x < size.width && box.y < size.height && box.x + box.width > 0 && box.y + box.height > 0;
+    return { data: image.toString('base64'), width: size.width, height: size.height, box: onScreen ? box : undefined };
+  } catch {
+    return undefined;
+  }
+}

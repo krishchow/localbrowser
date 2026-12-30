@@ -1,0 +1,26 @@
+# OpenCode on the agent host. Everything stays on that host's loopback: the model server
+# (127.0.0.1:8080), the gateway (127.0.0.1:8787, directly or through an SSH tunnel) and
+# OpenCode's own API (127.0.0.1:4096). See README.md beside this file.
+services:
+  opencode:
+    # v2.6.7, pinned by the digest the registry served on 2026-12-28.
+    image: ghcr.io/anomalyco/opencode@sha256:4904d08514cf5013bff093dbeafdd683bfb0ab32ac491aa68346b27516db2da0
+    network_mode: host
+    user: "${AGENT_UID:-1000}:${AGENT_GID:-1000}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    working_dir: /work
+    environment:
+      HOME: /home/agent
+      GATEWAY_AGENT_TOKEN: ${GATEWAY_AGENT_TOKEN:-}
+      # Basic auth for the API, user "opencode". Set in .env beside this file (mode 0600).
+      OPENCODE_SERVER_PASSWORD: ${OPENCODE_SERVER_PASSWORD:?set OPENCODE_SERVER_PASSWORD in .env}
+    volumes:
+      - ./opencode.json:/etc/opencode/opencode.json:ro
+      # The model server's API key, one line. An empty file if the server asks for none.
+      - ./llama-key:/run/secrets/llama-key:ro
+      - ./state:/home/agent
+      - ./work:/work
+    tmpfs: [/tmp]
+    command: ["serve", "--hostname", "127.0.0.1", "--port", "4096"]

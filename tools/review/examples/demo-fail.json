@@ -1,0 +1,27 @@
+{
+  "id": "demo-fail",
+  "title": "Demo: a local step that fails",
+  "host": "local",
+  "dir": ".",
+  "sudo": false,
+  "run": "echo 'ok    first part'; echo 'FAIL  second part' >&2; exit 7",
+  "preview": "date",
+  "what": "A demonstration that only prints two lines on this Mac. Use it to try the keys.",
+  "changes": [],
+  "keeps": [
+    "Everything."
+  ],
+  "success": [
+    "Prints \"RESULT ok\"."
+  ],
+  "failure": [
+    "Always: it exits 7 after printing a FAIL line."
+  ],
+  "undo": "Nothing to undo.",
+  "sources": [
+    {
+      "path": "tools/review/explain.py",
+      "why": "Any file can be shown as a source."
+    }
+  ]
+}
