@@ -22,6 +22,8 @@ caller (you, your assistants)                  agent host (optional)
 | Policy, approval and review prompts, Stop, audit log | Built, same test. |
 | Sign-off enforced by the gateway (`review` rules, evidence in the prompt, notification, `session_pending`) | Built. Covered by `gateway/test/review.test.ts` and the end-to-end test, both in headless Chromium. The notification is unproven in a real Chrome. |
 | Prompts in the caller's own client (MCP elicitation) | Built. Covered by `gateway/test/prompt.test.ts` and the end-to-end test with a scripted client. Unproven with a real client. |
+| Change report, steps and pictures in sign-offs, `session_check`, policy read again on change | Built. Covered by `gateway/test/changes.test.ts` against a stand-in admin console, and the end-to-end test. Unproven on a real console. |
+| Second opinion from a model | Built, off by default. Tested with a stand-in model server. |
 | Exposure over Tailscale | Documented in the README. |
 | Agent tier: dispatcher, `task_*`, example agent host | Dispatcher written and unit-tested (`gateway/test/tasks.test.ts`). No task has been run end to end. |
 | A browser on another machine as a session | Planned. Sessions are host-Chrome only for now. |
@@ -70,7 +72,9 @@ a container cannot, so the fork keeps a control socket to the gateway instead:
    unless the site is already approved for the session; `ask-always` prompts with the window shown;
    `review` holds the action until the user has signed it off against that reading and a picture
    of the page, and drops the approval if the page changed meanwhile.
-5. The call runs in Playwright MCP.
+   A sign-off also shows the session's trail (`gateway/src/changes.ts`): the page's fields now against
+   the page before the first action, and the steps between.
+5. The call runs in Playwright MCP. After an action the gateway reads the fields again for the trail.
 6. If an action left the page on a different site, that site passes the policy as a read before
    any content is returned.
 7. Audit line.

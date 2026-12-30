@@ -1,0 +1,255 @@
+// What changed on a page since the client started acting on it, and the steps that led there.
+//
+// The gateway reads the page's form fields before the first action and again after every action,
+// so a prompt can show the difference itself instead of the client's account of it. Only form
+// fields are compared: text, images and list items that are not form controls are not. Like
+// action.ts this reads with script in the page's own world, so a hostile page could lie to it.
+//
+// Nothing here is written to disk. Values of password, card and one-time-code fields never
+// leave the page: a change in one is noticed by a digest and shown as "not shown".
+
+import { capture, inTime, shortUrl } from './action.ts';
+
+import type { Page } from 'playwright';
+import type { ActionFacts, Screenshot } from './action.ts';
+
+export type Field = { name: string, type: string, value: string, digest: string };
+export type Change = { field: string, kind: 'changed' | 'added' | 'removed', before?: string, after?: string };
+// incomplete: a part of the page could not be read, or it has more fields than are compared.
+export type ChangeSet = { changes: Change[], unchanged: number, incomplete: boolean };
+export type Step = { n: number, what: string, outcome: 'ran' | 'failed' | 'refused', changes: Change[], picture?: Screenshot };
+export type Trail = { changes?: ChangeSet, before?: Screenshot, steps: Step[], earlierSteps: number };
+
+type Reading = { page: string, fields: Field[], incomplete: boolean };
+
+const MAX_FIELDS = 500;
+const MAX_STEPS = 40;
+const MAX_PICTURES = 8;
+
+// Runs in the page. It must not use anything outside its own body.
+function readFields(limit: number): { born: number, fields: Field[], cut: boolean } {
+  const clean = (value: unknown) => String(value ?? '').replace(/\s+/g, ' ').trim();
+  const cut = (text: string, length: number) => text.length > length ? `${text.slice(0, length)}…` : text;
+  // 53 bits, so a change past the cut, or in a value that is not shown, is still noticed.
+  const digest = (text: string) => {
+    let a = 0xdeadbeef;
+    let b = 0x41c6ce57;
+    for (let i = 0; i < text.length; i++) {
+      a = Math.imul(a ^ text.charCodeAt(i), 2654435761);
+      b = Math.imul(b ^ text.charCodeAt(i), 1597334677);
+    }
+    a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
+    b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
+    return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
+  };
+  const fields: Field[] = [];
+  let over = false;
+  const visit = (root: Document | ShadowRoot) => {
+    for (const el of Array.from(root.querySelectorAll('*'))) {
+      if (el.shadowRoot)
+        visit(el.shadowRoot);
+      const tag = el.tagName.toLowerCase();
+      const control = tag === 'input' || tag === 'select' || tag === 'textarea';
+      const editable = !control && /^(|true|plaintext-only)$/i.test(el.getAttribute('contenteditable') ?? 'no');
+      if (!control && !editable)
+        continue;
+      const input = el as HTMLInputElement & HTMLSelectElement;
+      const type = tag === 'input' ? clean(el.getAttribute('type')).toLowerCase() || 'text' : editable ? 'text' : tag;
+      if (['hidden', 'submit', 'button', 'reset', 'image'].includes(type))
+        continue;
+      if (fields.length >= limit) {
+        over = true;
+        return;
+      }
+      const named = clean(el.getAttribute('name'));
+      const label = clean(el.getAttribute('aria-label')) || clean(input.labels?.[0]?.innerText) || clean(el.getAttribute('placeholder')) || named || clean(el.id) || type;
+      const autocomplete = clean(el.getAttribute('autocomplete')).toLowerCase();
+      const secret = type === 'password' || /^cc-|password|one-time-code/.test(autocomplete) || /card.?(number|num|no)\b|cvv|cvc|pass(word|wd)|ssn|otp/i.test(named);
+      const toggle = type === 'checkbox' || type === 'radio';
+      const value = toggle ? (input.checked ? 'checked' : 'not checked')
+        : type === 'file' ? Array.from(input.files ?? []).map(file => file.name).join(', ')
+          : tag === 'select' ? Array.from(input.selectedOptions).map(option => clean(option.textContent)).join(', ')
+            : editable ? clean((el as HTMLElement).innerText) : String(input.value ?? '');
+      fields.push({
+        name: cut(toggle && input.value && input.value !== 'on' ? `${label} (${clean(input.value)})` : label, 80),
+        type,
+        value: secret && value ? `not shown (${value.length} characters)` : cut(value, 300),
+        digest: digest(value),
+      });
+    }
+  };
+  visit(document);
+  return { born: performance.timeOrigin, fields, cut: over };
+}
+
+async function read(page: Page | undefined): Promise<Reading | undefined> {
+  if (!page || !/^https?:/.test(page.url()))
+    return undefined;
+  const main = page.mainFrame();
+  const [top, ...others] = await Promise.allSettled([main, ...page.frames().filter(frame => frame !== main)].map(frame => inTime(frame.evaluate(readFields, MAX_FIELDS), 1000)));
+  if (top.status === 'rejected')
+    return undefined;
+  const read = [top.value, ...others.flatMap(other => other.status === 'fulfilled' ? [other.value] : [])];
+  const url = new URL(page.url());
+  return {
+    // A reload or another address is another page: its fields are not compared with these.
+    page: `${top.value.born} ${url.origin}${url.pathname}`,
+    fields: read.flatMap(frame => frame.fields),
+    incomplete: read.some(frame => frame.cut) || others.some(other => other.status === 'rejected'),
+  };
+}
+
+// Fields are compared in groups with the same name, where "URI 1" and "URI 2" are one group: a
+// row taken out of a list then shows as one removal, not as a change to every row after it.
+export function diffFields(before: Field[], after: Field[]): { changes: Change[], unchanged: number } {
+  const groups = new Map<string, { before: Field[], after: Field[] }>();
+  for (const [side, fields] of [['before', before], ['after', after]] as const) {
+    for (const field of fields) {
+      const key = `${field.type} ${field.type === 'checkbox' || field.type === 'radio' ? field.name : field.name.replace(/\d+/g, '#')}`;
+      if (!groups.has(key))
+        groups.set(key, { before: [], after: [] });
+      groups.get(key)![side].push(field);
+    }
+  }
+  const changes: Change[] = [];
+  let unchanged = 0;
+  for (const group of groups.values()) {
+    const [a, b] = [group.before, group.after];
+    // Longest common subsequence of the values, from the end.
+    const common = Array.from({ length: a.length + 1 }, () => new Uint16Array(b.length + 1));
+    for (let i = a.length - 1; i >= 0; i--) {
+      for (let j = b.length - 1; j >= 0; j--)
+        common[i][j] = a[i].digest === b[j].digest ? common[i + 1][j + 1] + 1 : Math.max(common[i + 1][j], common[i][j + 1]);
+    }
+    let gone: Field[] = [];
+    let come: Field[] = [];
+    // What was replaced in the same place is one change.
+    const flush = () => {
+      for (let k = 0; k < Math.max(gone.length, come.length); k++) {
+        const [old, now] = [gone[k], come[k]];
+        changes.push({
+          field: (now ?? old).name,
+          kind: old && now ? 'changed' : now ? 'added' : 'removed',
+          ...(old ? { before: old.value } : {}),
+          ...(now ? { after: now.value } : {}),
+        });
+      }
+      gone = [];
+      come = [];
+    };
+    let i = 0;
+    let j = 0;
+    while (i < a.length || j < b.length) {
+      if (i < a.length && j < b.length && a[i].digest === b[j].digest) {
+        flush();
+        unchanged++;
+        i++;
+        j++;
+      } else if (j >= b.length || (i < a.length && common[i + 1][j] >= common[i][j + 1])) {
+        gone.push(a[i++]);
+      } else {
+        come.push(b[j++]);
+      }
+    }
+    flush();
+  }
+  return { changes, unchanged };
+}
+
+export function describeChange(change: Change): string {
+  const show = (value: string | undefined) => value || 'empty';
+  return change.kind === 'changed' ? `Changed ${change.field}: ${show(change.before)} → ${show(change.after)}`
+    : `${change.kind === 'added' ? 'Added' : 'Removed'} ${change.field}: ${show(change.kind === 'added' ? change.after : change.before)}`;
+}
+
+export function describeStep(tool: string, facts: ActionFacts | undefined, args: Record<string, unknown>): string {
+  if (tool === 'browser_navigate')
+    return `Open ${shortUrl(String(args.url ?? ''))}`;
+  if (facts)
+    return `${facts.verb}${facts.label ? ` “${facts.label}”` : ''}`;
+  return tool === 'browser_press_key' ? `Press ${String(args.key ?? '').slice(0, 20)}` : tool.replace(/^browser_/, '').replaceAll('_', ' ');
+}
+
+// The trail of one session, from its first action, or the last one the user signed off, to now.
+export class ChangeTracker {
+  private _start: Reading | undefined;
+  private _last: Reading | undefined;
+  private _before: Screenshot | undefined;
+  private _steps: Step[] = [];
+  private _count = 0;
+  private _drawn = true;
+  private _signedOff = false;
+
+  // Called first, before the policy decides. After a sign-off the comparison starts again from the
+  // page the user approved, as it is now. "Are you sure?" belongs to the action that raised it.
+  async starting(page: Page | undefined, tool: string): Promise<void> {
+    if (!this._signedOff || tool === 'browser_handle_dialog')
+      return;
+    const known = this._last?.page;
+    this._signedOff = false;
+    this._start = this._last = this._before = undefined;
+    this._steps = [];
+    this._count = 0;
+    const now = await read(page);
+    if (now && now.page === known)
+      this._start = this._last = now;
+  }
+
+  // Before an action: notes how the page is, when this is the first action on it.
+  async before(page: Page | undefined, tool: string, pictures: boolean): Promise<void> {
+    if (tool === 'browser_navigate')
+      return;
+    const now = await read(page);
+    if (!now)
+      return;
+    if (this._start?.page === now.page) {
+      this._last = now;
+      return;
+    }
+    this._start = this._last = now;
+    this._drawn = true;
+    this._before = pictures ? await this._picture(page) : undefined;
+  }
+
+  async after(page: Page | undefined, what: string, outcome: Step['outcome'], pictures: boolean): Promise<void> {
+    const now = outcome === 'refused' ? undefined : await read(page);
+    const changes = now && this._last?.page === now.page ? diffFields(this._last.fields, now.fields).changes : [];
+    if (now)
+      this._last = now;
+    this._steps.push({ n: ++this._count, what, outcome, changes, picture: pictures && now ? await this._picture(page) : undefined });
+    if (this._steps.length > MAX_STEPS)
+      this._steps.shift();
+    const older = this._steps.at(-1 - MAX_PICTURES);
+    if (older)
+      delete older.picture;
+  }
+
+  // The user signed off an action and it ran: what follows is a new piece of work.
+  signedOff(): void {
+    this._signedOff = true;
+  }
+
+  // The page now against the page before the first action. `state` is the same for as long as no
+  // field changes; it is undefined when the page could not be read.
+  async trail(page: Page | undefined): Promise<Trail & { state?: string }> {
+    const now = await read(page);
+    const same = now && this._start?.page === now.page;
+    return {
+      state: now && JSON.stringify([now.page, now.fields.map(field => [field.name, field.digest])]),
+      changes: same ? { ...diffFields(this._start!.fields, now.fields), incomplete: now.incomplete || this._start!.incomplete } : undefined,
+      before: same ? this._before : undefined,
+      steps: [...this._steps],
+      earlierSteps: this._count - this._steps.length,
+    };
+  }
+
+  // A window that is not drawn gives no picture. One miss ends the attempts on this page, so
+  // the steps do not each wait for it.
+  private async _picture(page: Page | undefined): Promise<Screenshot | undefined> {
+    if (!this._drawn)
+      return undefined;
+    const picture = await capture(page, undefined, { quality: 45, timeout: 1500 });
+    this._drawn = !!picture;
+    return picture;
+  }
+}

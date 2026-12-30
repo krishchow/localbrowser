@@ -145,7 +145,7 @@ test('over HTTP a waiting tool call puts the form to a client that shows forms, 
       return { content: [{ type: 'text', text: JSON.stringify(answerFrom(REVIEW, reply)) }] };
     },
   };
-  const http = createMcpHttpServer({ port: 0, tokens, toolbox, log: () => {}, extension: { status: () => ({ connected: true, build: 'x' }), reload: async () => {} } });
+  const http = createMcpHttpServer({ port: 0, tokens, toolbox, log: () => {}, extension: { status: () => ({ connected: true, build: 'x' }), reload: async () => {} }, policy: () => ({ rules: 1, loaded_at: 'now', problem: 'secret detail' }) });
   await new Promise<void>(done => http.listen(0, '127.0.0.1', done));
   const url = new URL(`http://127.0.0.1:${(http.address() as { port: number }).port}/mcp`);
   const connect = async (token: string, capabilities: object) => {

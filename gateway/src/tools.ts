@@ -2,14 +2,17 @@
 // with a `session` argument added. Every browser call passes the policy before and after it runs.
 
 import { actionOf, capture, fingerprint, inspectAction, reasonsFor } from './action.ts';
+import { ChangeTracker, describeStep } from './changes.ts';
 import { summarizeArgs } from './audit.ts';
 import { decide, siteOf } from './policy.ts';
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
-import type { Evidence, Inspection } from './action.ts';
+import type { ActionFacts, Evidence, Inspection } from './action.ts';
+import type { Analyst } from './analysis.ts';
 import type { Approvals } from './approvals.ts';
 import type { AuditLog } from './audit.ts';
 import type { ClientPrompt } from './clientPrompt.ts';
+import type { PolicyStatus } from './livePolicy.ts';
 import type { Policy, Role } from './policy.ts';
 import type { Session, SessionRegistry } from './sessions.ts';
 import type { Tasks } from './tasks.ts';
@@ -70,6 +73,20 @@ const SESSION_TOOLS: Tool[] = [
     inputSchema: { type: 'object', properties: {}, additionalProperties: false },
     annotations: { readOnlyHint: true },
   },
+  {
+    name: 'session_check',
+    description: 'What would happen if you clicked an element now, without clicking it: allow (it runs), ask or ask-always (the user is asked), review (it is held until the user signs it off against the page), or deny. Use it before the step that commits a change. If the answer is not review, call session_review and wait for approval before that step.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        session: { type: 'string', description: 'Session id from session_open.' },
+        target: { type: 'string', description: 'The element, as you would pass it to browser_click.' },
+      },
+      required: ['session', 'target'],
+      additionalProperties: false,
+    },
+    annotations: { readOnlyHint: true },
+  },
 ];
 
 // Offered to callers when an agent host is configured. The agent itself never sees these.
@@ -103,7 +120,7 @@ const TASK_TOOLS: Tool[] = [
 // Offered to callers (with `session`) and to the agent (without).
 const REVIEW_TOOL: Tool = {
   name: 'session_review',
-  description: 'Ask the user to review a change before you commit it: placing an order, sending a message, submitting a form, deleting something. The gateway already holds a single action that submits a form or presses a button such as Delete or Pay until the user has signed it off, so this is for a change it cannot see by itself, such as several steps that only make sense together. Get the page into the state you want reviewed first. The session window comes to the front with your summary, and the call waits (up to ten minutes) for the user to approve or reject. Returns their decision and an optional note. If it is rejected or times out, do not go ahead.',
+  description: 'Ask the user to review a change before you commit it: placing an order, sending a message, submitting a form, deleting something. The gateway already holds a single action that submits a form or presses a button such as Delete or Pay until the user has signed it off, so this is for a change it cannot see by itself, such as several steps that only make sense together. Get the page into the state you want reviewed first. The session window comes to the front with your summary, a picture, and the changes and steps the gateway recorded, and the call waits (up to ten minutes) for the user to approve or reject. Returns their decision and an optional note. If it is rejected or times out, do not go ahead.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -123,6 +140,9 @@ export type ToolboxOptions = {
   audit: AuditLog;
   enableCodeTools: boolean;
   sessionWindow: 'hidden' | 'current';
+  policyStatus?: () => PolicyStatus;
+  // Absent when no analysis model is configured.
+  analyst?: Analyst;
   // Absent when no agent host is configured: the task_* tools are then not offered.
   tasks?: Tasks;
 };
@@ -130,6 +150,7 @@ export type ToolboxOptions = {
 export class Toolbox {
   private _options: ToolboxOptions;
   private _browserTools = new Map<string, Tool>();
+  private _trackers = new WeakMap<Session, ChangeTracker>();
 
   constructor(options: ToolboxOptions) {
     this._options = options;
@@ -199,6 +220,8 @@ export class Toolbox {
         return textResult(JSON.stringify({ sessions: await sessions.list() }, null, 2));
       case 'session_pending':
         return textResult(JSON.stringify({ waiting: this._options.approvals.list() }, null, 2));
+      case 'session_check':
+        return textResult(JSON.stringify(await this._check(sessions.get(String(args.session ?? '')), String(args.target ?? '')), null, 2));
       case 'session_show':
       case 'session_hide':
         await sessions.setVisible(String(args.session ?? ''), name === 'session_show');
@@ -209,6 +232,23 @@ export class Toolbox {
       }
     }
     throw new Refused(`Unknown tool "${name}".`);
+  }
+
+  private async _check(session: Session, target: string) {
+    const url = session.currentPage?.url() ?? 'about:blank';
+    const inspection = target ? await inspectAction(session.currentPage, 'browser_click', { target }) : undefined;
+    if (!inspection)
+      throw new Refused('There is no such element on the page. Take a new snapshot.');
+    const { effect, rule } = decide(this._options.policy, { role: 'caller', tool: 'browser_click', readOnly: false, url, action: actionOf(inspection) });
+    const granted = effect === 'ask' && session.approvedSites.has(siteOf(url));
+    return { label: inspection.facts.label, effect: granted ? 'allow' : effect, rule, policy: this._options.policyStatus?.() };
+  }
+
+  private _tracker(session: Session): ChangeTracker {
+    let tracker = this._trackers.get(session);
+    if (!tracker)
+      this._trackers.set(session, tracker = new ChangeTracker());
+    return tracker;
   }
 
   private async _callBrowserTool(role: Role, name: string, args: Record<string, unknown>, meta: Record<string, unknown>, started: number, client?: ClientPrompt): Promise<CallToolResult> {
@@ -228,16 +268,28 @@ export class Toolbox {
     const action = inspection && { verb: inspection.facts.verb, label: inspection.facts.label, kinds: inspection.facts.kinds };
     const base = { role, tool: name, session: session.id, site: siteOf(url), url, args: summarizeArgs(forwarded), action };
 
+    const tracker = readOnly ? undefined : this._tracker(session);
+    const pictures = this._options.policy.step_pictures;
+    await tracker?.starting(session.currentPage, name);
+    const what = describeStep(name, inspection?.facts, forwarded);
     const before = await this._gate(session, role, name, readOnly, url, { inspection, args: forwarded }, client);
     if (before.refusal) {
+      await tracker?.after(undefined, what, 'refused', false);
       audit.record({ ...base, decision: before.decision, rule: before.rule, ok: false, error: before.refusal, ms: Date.now() - started });
       return errorResult(before.refusal);
     }
 
+    // Only now: a page is not pictured before the policy has let the action through.
+    await tracker?.before(session.currentPage, name, pictures);
     const ran = await session.client.callTool({ name, arguments: forwarded }) as CallToolResult;
     const result = before.reviewed ? { ...ran, content: [...ran.content, { type: 'text' as const, text: before.reviewed }] } : ran;
     if (name === 'browser_tabs' && forwarded.action === 'select' && typeof forwarded.index === 'number')
       sessions.noteTabSelected(session, forwarded.index);
+
+    const sameSite = siteOf(session.currentPage?.url() ?? 'about:blank') === siteOf(url);
+    await tracker?.after(sameSite || this._mayRecord(session, role) ? session.currentPage : undefined, what, ran.isError ? 'failed' : 'ran', pictures);
+    if (before.reviewed && !ran.isError)
+      tracker?.signedOff();
 
     // An action can land on another site. Its content is not returned until that site passes too.
     const after = session.currentPage?.url() ?? 'about:blank';
@@ -260,6 +312,7 @@ export class Toolbox {
     if (!summary)
       throw new Refused('session_review needs a summary of the change.');
     const url = session.currentPage?.url() ?? 'about:blank';
+    const { state, ...recorded } = await this._recorded(session, url, summary);
     const shown = await this._evidence(session, undefined, [], undefined);
     const result = await this._options.approvals.ask({
       sessionId: session.id,
@@ -271,16 +324,19 @@ export class Toolbox {
       allowSession: false,
       kind: 'review',
       summary,
-      evidence: shown.evidence,
+      evidence: { ...shown.evidence, ...recorded },
       showSession: session.bridgeId,
       hideAfter: shown.wasHidden,
       client,
       timeoutSeconds: this._options.policy.review_timeout_seconds,
     });
-    const decision = result.answer !== 'deny' ? 'approved' : result.timedOut ? 'timed_out' : 'rejected';
+    const stale = result.answer !== 'deny' && ((session.currentPage?.url() ?? 'about:blank') !== url || (await this._tracker(session).trail(session.currentPage)).state !== state);
+    const decision = stale ? 'void' : result.answer !== 'deny' ? 'approved' : result.timedOut ? 'timed_out' : 'rejected';
     this._options.audit.record({ role, tool: REVIEW_TOOL.name, session: session.id, site: siteOf(url), url, args: { summary }, decision, ok: true, ms: Date.now() - started });
     const guidance = decision === 'approved'
       ? 'The user approved this change. Go ahead with exactly what you described.'
+      : decision === 'void'
+        ? 'The user approved, but the page changed while they were looking. Do not go ahead; read the page again and ask for a new review.'
       : decision === 'rejected'
         ? 'The user rejected this change. Do not go ahead with it.'
         : `Nobody answered. Do not go ahead; ${result.reason}.`;
@@ -300,7 +356,8 @@ export class Toolbox {
     // A blank tab has nothing to read or change.
     if (site === 'about:blank')
       return { decision: 'allow' };
-    const { effect, rule } = decide(this._options.policy, { role, tool, readOnly, url, action: actionOf(act?.inspection) });
+    const policy = this._options.policy;
+    const { effect, rule } = decide(policy, { role, tool, readOnly, url, action: actionOf(act?.inspection) });
     if (effect === 'allow')
       return { decision: 'allow', rule };
     if (effect === 'deny')
@@ -308,7 +365,7 @@ export class Toolbox {
     if (effect === 'ask' && session.approvedSites.has(site))
       return { decision: 'allow (approved for session)', rule };
     if (effect === 'review' && act?.inspection)
-      return await this._holdForReview(session, role, tool, url, rule, act.inspection, act.args, client);
+      return await this._holdForReview(policy, session, role, tool, url, rule, act.inspection, act.args, client);
     // An action that is confirmed every time is confirmed against the page itself.
     const confirm = effect !== 'ask';
     const shown = confirm && act?.inspection ? await this._evidence(session, act.inspection, [], claimOf(act.args)) : undefined;
@@ -335,10 +392,11 @@ export class Toolbox {
   // The policy wants the user's sign-off on this one action. The call waits; the user sees what
   // the gateway read from the page next to the page itself; and the approval only counts if the
   // page is still as they saw it.
-  private async _holdForReview(session: Session, role: Role, tool: string, url: string, rule: number | string, inspection: Inspection, args: Record<string, unknown>, client?: ClientPrompt): Promise<Gate> {
-    const { policy, approvals } = this._options;
+  private async _holdForReview(policy: Policy, session: Session, role: Role, tool: string, url: string, rule: number | string, inspection: Inspection, args: Record<string, unknown>, client?: ClientPrompt): Promise<Gate> {
+    const { approvals } = this._options;
     const { facts } = inspection;
     const matched = typeof rule === 'number' ? policy.rules[rule - 1] : undefined;
+    const { state, ...recorded } = await this._recorded(session, url, claimOf(args), facts);
     const shown = await this._evidence(session, inspection, reasonsFor(facts, matched), claimOf(args));
     const result = await approvals.ask({
       sessionId: session.id,
@@ -349,7 +407,7 @@ export class Toolbox {
       url,
       allowSession: false,
       kind: 'review',
-      evidence: shown.evidence,
+      evidence: { ...shown.evidence, ...recorded },
       showSession: session.bridgeId,
       hideAfter: shown.wasHidden,
       client,
@@ -362,9 +420,25 @@ export class Toolbox {
     if (result.answer === 'deny')
       return { decision: result.timedOut ? 'review timed out' : 'review not possible', rule, refusal: `This action (${what}) needs the user's sign-off, and ${result.reason}. It was not run. Leave it until the user is there to answer.` };
     const now = await inspectAction(session.currentPage, tool, args);
-    if ((session.currentPage?.url() ?? 'about:blank') !== url || fingerprint(now?.facts) !== fingerprint(facts))
-      return { decision: 'review void (page changed)', rule, refusal: `The user approved this action (${what}), but the page changed while they were looking: its address, the target or the values in the form. It was not run.${note} Take a new snapshot and try again; they will be asked about the page as it is now.` };
+    const { state: stateNow } = await this._tracker(session).trail(session.currentPage);
+    if ((session.currentPage?.url() ?? 'about:blank') !== url || fingerprint(now?.facts) !== fingerprint(facts) || stateNow !== state)
+      return { decision: 'review void (page changed)', rule, refusal: `The user approved this action (${what}), but the page changed while they were looking: its address, the target or a value in a field. It was not run.${note} Take a new snapshot and try again; they will be asked about the page as it is now.` };
     return { decision: 'allow (reviewed)', rule, reviewed: `The user reviewed this action against the page and approved it.${note}` };
+  }
+
+  // An action can land on a site nobody has approved yet. Nothing is recorded from one.
+  private _mayRecord(session: Session, role: Role): boolean {
+    const url = session.currentPage?.url() ?? 'about:blank';
+    const { effect } = decide(this._options.policy, { role, tool: 'browser_snapshot', readOnly: true, url });
+    return effect === 'allow' || (effect !== 'deny' && session.approvedSites.has(siteOf(url)));
+  }
+
+  // What the gateway saw happen, and a second opinion on it when a model is configured. This
+  // comes before the window is brought forward, because the model can take a while.
+  private async _recorded(session: Session, url: string, claim: string | undefined, facts?: ActionFacts): Promise<Pick<Evidence, 'trail' | 'analysis'> & { state?: string }> {
+    const { state, ...trail } = await this._tracker(session).trail(session.currentPage);
+    const analysis = await this._options.analyst?.({ claim, facts, changes: trail.changes, steps: trail.steps, url });
+    return { state, trail, analysis };
   }
 
   // A minimized window is not drawn, so it comes forward before the picture is taken. The prompt
@@ -382,7 +456,7 @@ type Gate = { decision: string, rule?: number | string, refusal?: string, review
 
 // How the client itself describes the element. Shown to the user as a claim, never as a fact.
 function claimOf(args: Record<string, unknown>): string | undefined {
-  return typeof args.element === 'string' && args.element.trim() ? args.element.trim().slice(0, 300) : undefined;
+  return typeof args.element === 'string' && args.element.trim() ? args.element.trim().slice(0, 1000) : undefined;
 }
 
 function withSessionArgument(tool: Tool): Tool {

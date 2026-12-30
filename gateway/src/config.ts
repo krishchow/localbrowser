@@ -1,5 +1,7 @@
 // Settings from the environment. The gateway refuses to start without its secrets.
 
+import type { AnalysisConfig } from './analysis.ts';
+
 export type Config = {
   mcpPort: number;
   bridgePort: number;
@@ -14,6 +16,8 @@ export type Config = {
   sessionWindow: 'hidden' | 'current';
   // The agent host. Absent when OPENCODE_URL is empty: the task_* tools are then off.
   opencode?: { url: string, password: string, agent: string, model: { providerID: string, id: string }, mcpServer: string, timeoutMinutes: number };
+  // The model that gives a second opinion in sign-off prompts. Absent when ANALYSIS_URL is empty.
+  analysis?: AnalysisConfig;
 };
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
@@ -49,6 +53,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       mcpServer: env.OPENCODE_MCP_SERVER?.trim() || 'gw',
       timeoutMinutes: Number(env.TASK_TIMEOUT_MINUTES ?? 15),
     };
+  }
+  const analysisUrl = env.ANALYSIS_URL?.trim();
+  if (analysisUrl) {
+    const timeoutSeconds = Number(env.ANALYSIS_TIMEOUT_SECONDS || 20);
+    if (!/^https?:\/\//.test(analysisUrl) || !env.ANALYSIS_MODEL?.trim() || !(timeoutSeconds > 0 && timeoutSeconds <= 120))
+      throw new Error('ANALYSIS_URL must be an http(s) URL, with ANALYSIS_MODEL set and ANALYSIS_TIMEOUT_SECONDS between 1 and 120.');
+    config.analysis = { url: analysisUrl, model: env.ANALYSIS_MODEL.trim(), key: env.ANALYSIS_KEY?.trim() || undefined, timeoutSeconds };
   }
   if (!/^[a-p]{32}$/.test(config.extensionId))
     throw new Error('EXTENSION_ID must be the 32-letter id of the localbrowser bridge extension.');

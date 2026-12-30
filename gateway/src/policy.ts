@@ -36,6 +36,8 @@ export type Policy = {
   review_timeout_seconds: number;
   // Also put prompts to the caller's own MCP client as a form, when it can show one.
   prompt_in_client: boolean;
+  // Take a picture after each action, for the steps in a sign-off prompt. Kept in memory only.
+  step_pictures: boolean;
   rules: Rule[];
 };
 
@@ -43,6 +45,10 @@ export type Decision = { effect: Effect, rule: number | 'default' };
 
 // A button whose label starts with one of these commits something even when it is not in a form.
 export const COMMIT_LABELS = '^(send|delete|remove|pay|buy|purchase|place (my |your |the )?order|order now|confirm|publish|post|transfer|unsubscribe|book now|donate|submit|check ?out)\\b';
+
+// Admin consoles, where Save and Apply change live systems and are rarely an ordinary form.
+export const CONSOLE_SITES = ['console.cloud.google.com', 'admin.google.com', '*.console.aws.amazon.com', 'portal.azure.com', 'entra.microsoft.com', 'dash.cloudflare.com'];
+export const CONSOLE_LABELS = '^(save|apply|update|delete|remove|disable|enable|reset|deploy)\\b|^(create|ok|done)$';
 
 const CODE_TOOLS = new Set(['browser_evaluate', 'browser_run_code_unsafe']);
 const NAVIGATE_TOOLS = new Set(['browser_navigate', 'browser_navigate_back', 'browser_tabs']);
@@ -52,12 +58,15 @@ export const DEFAULT_POLICY: Policy = {
   approval_timeout_seconds: 120,
   review_timeout_seconds: 600,
   prompt_in_client: true,
+  step_pictures: true,
   rules: [
     // Arbitrary script in a signed-in page can do anything the page can.
     { tools: ['code'], effect: 'deny' },
     // Actions that commit something: the user signs each one off against the page.
     { tools: ['act'], actions: ['submit', 'sensitive-form', 'upload', 'dialog', 'uninspected'], effect: 'review' },
     { tools: ['act'], targets: [COMMIT_LABELS], effect: 'review' },
+    { tools: ['act'], sites: CONSOLE_SITES, targets: [CONSOLE_LABELS], effect: 'review' },
+    { tools: ['act'], sites: CONSOLE_SITES, actions: ['script-form'], effect: 'review' },
     // Pages where a click can spend money or change an account: confirm each action.
     { tools: ['act'], urls: ['checkout|payment|billing|/pay\\b|place-?order|/account|/settings|login|sign-?in|password|oauth|bank|wallet'], effect: 'ask-always' },
   ],
@@ -108,12 +117,15 @@ export function validatePolicy(raw: any): Policy {
     approval_timeout_seconds: raw.approval_timeout_seconds ?? DEFAULT_POLICY.approval_timeout_seconds,
     review_timeout_seconds: raw.review_timeout_seconds ?? DEFAULT_POLICY.review_timeout_seconds,
     prompt_in_client: raw.prompt_in_client ?? DEFAULT_POLICY.prompt_in_client,
+    step_pictures: raw.step_pictures ?? DEFAULT_POLICY.step_pictures,
     rules: raw.rules ?? [],
   };
   if (!effects.includes(policy.default) || policy.default === 'review')
     throw new Error(`policy: default must be one of ${effects.filter(effect => effect !== 'review').join(', ')}`);
   if (typeof policy.prompt_in_client !== 'boolean')
     throw new Error('policy: prompt_in_client must be true or false');
+  if (typeof policy.step_pictures !== 'boolean')
+    throw new Error('policy: step_pictures must be true or false');
   if (!Array.isArray(policy.rules))
     throw new Error('policy: rules must be a list');
   policy.rules.forEach((rule, index) => {

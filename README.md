@@ -46,7 +46,8 @@ claude mcp add --transport http localbrowser http://127.0.0.1:8787/mcp \
 | `session_open(name?, url?, visible?)` | New session: a tab group in a minimized window of its own (or in the window you are using with `visible`). Returns the `session` id. |
 | `session_list`, `session_close(session, close_tabs?)` | Closing detaches; the tabs stay unless `close_tabs`. |
 | `session_show(session)`, `session_hide(session)` | Bring the session's window forward, or minimize it again. |
-| `session_review(session, summary)` | Review before commit, asked for by the caller: the window comes forward with the caller's summary and a picture of the page, and you approve or reject, with an optional note back. Waits up to 10 minutes. |
+| `session_review(session, summary)` | Review before commit, asked for by the caller: the window comes forward with the caller's summary, a picture of the page and what the gateway recorded, and you approve or reject, with an optional note back. Waits up to 10 minutes. |
+| `session_check(session, target)` | What a click on an element would meet now, without clicking: allow, ask, review or deny. A caller can use it to know that the step that commits a change will be held. |
 | `session_pending` | The prompts waiting for you right now, with why each was raised. A caller can tell you one is waiting; only you can answer it. |
 | `browser_*(session, …)` | Playwright MCP's tools, unchanged apart from the `session` argument. `browser_evaluate` and `browser_run_code_unsafe` are off by default. |
 | `task_start(prompt, session?)`, `task_status(task)`, `task_cancel(task)` | Offered when an agent host is configured. A task returns an id at once and is polled. |
@@ -64,6 +65,16 @@ claude mcp add --transport http localbrowser http://127.0.0.1:8787/mcp \
   (passwords and card numbers left out), a picture of the page with the target outlined, and the
   client's own description marked as unchecked. If the page changes between your approval and the
   click, the action is not run and you are asked again.
+- **What changed**, in every sign-off: the gateway reads the page's form fields before the first
+  action on a page and compares them with the page as it is now: what was changed, added and removed,
+  and how many fields are as they were. Under it are the steps taken, with a picture after each of
+  the last eight. This is the gateway's own record, so an edit the client does not mention shows. If a
+  field changes while you are looking, your approval does not count and you are asked again.
+- **Admin consoles** (Google Cloud and Workspace, AWS, Azure, Entra, Cloudflare): Save, Apply, Delete
+  and the like are held by default, although no ordinary form is submitted there.
+- **A second opinion**, off by default: name a model server in `.env` (`ANALYSIS_URL`,
+  `ANALYSIS_MODEL`) and a model compares the client's description with the gateway's record. Its
+  notes are advice in the prompt. It cannot approve or hold anything, and a failure is shown.
 - **Prompts** appear in a small Chrome window, with a system notification in case you are in
   another app. No answer within the timeout is a denial.
 - **Prompts in your own client**: when the caller is a client that shows MCP elicitation forms
@@ -75,6 +86,8 @@ claude mcp add --transport http localbrowser http://127.0.0.1:8787/mcp \
 - **Stop all sessions** on the extension's page (or any prompt) detaches everything at once.
 - **Tab groups**: dragging a tab out of a session's group takes it away from the agent; dragging
   one in hands it over.
+- **Edits to `policy.yaml` count at once**, without a restart. A change with a mistake in it is not
+  applied and the last good policy stays; `session_check`, `/healthz` and the gateway's log say so.
 - **Audit log**: every call and decision, one JSON line each, typed text left out:
   `docker compose exec gateway cat /data/audit.jsonl`.
 
@@ -125,6 +138,12 @@ docker compose -p localbrowser-e2e down -v
   script from a button outside it with an unremarkable label; Enter pressed inside an iframe.
 - **What the sign-off reads comes from script in the page**, so a hostile page could misreport
   its own form. The picture is taken by the browser and does not depend on the page's script.
+- **The change report covers form fields only.** Text, images, and lists that are not form controls are
+  not compared, and it starts at the client's first action on the page. A reload or another page starts
+  a new comparison; the steps carry over.
+- **The console rules go by the button's label, in English.** A button with no readable label, or one
+  in another language, is not held by them.
+- **The second opinion is tested with a stand-in model server only.**
 - **Page snapshots include the value of a filled password field.** That is Playwright MCP's
   snapshot; the prompts and the audit log leave such values out, the snapshot returned to the
   client does not.

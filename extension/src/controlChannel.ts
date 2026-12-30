@@ -10,7 +10,7 @@
  * next to the manifest. The two sides prove that they have the secret before any request.
  */
 
-import type { ApprovalPrompter, Evidence } from './approvalPrompter';
+import type { ApprovalPrompter, Change, Evidence, Picture } from './approvalPrompter';
 import type { ConnectionBroker } from './connectionBroker';
 import type { SessionOptions } from './types';
 
@@ -219,12 +219,60 @@ async function hmacHex(secret: string, text: string): Promise<string> {
   return [...new Uint8Array(signature)].map(byte => byte.toString(16).padStart(2, '0')).join('');
 }
 
+const text = (value: unknown, length: number) => String(value ?? '').slice(0, length);
+const list = (value: unknown): any[] => Array.isArray(value) ? value : [];
+
+function pictureOf(raw: any): Picture | undefined {
+  return raw && typeof raw.data === 'string' && raw.data.length < 8_000_000 && /^[A-Za-z0-9+/=]+$/.test(raw.data) && raw.width > 0 && raw.height > 0
+    ? { data: raw.data, width: Number(raw.width), height: Number(raw.height) } : undefined;
+}
+
+const MAX_CHANGES = 1000;
+
+function changesOf(raw: unknown): Change[] {
+  return list(raw).slice(0, MAX_CHANGES).map(change => ({
+    field: text(change?.field, 100),
+    kind: change?.kind === 'added' || change?.kind === 'removed' ? change.kind : 'changed',
+    before: change?.before === undefined ? undefined : text(change.before, 400),
+    after: change?.after === undefined ? undefined : text(change.after, 400),
+  }));
+}
+
+function trailOf(raw: any): Evidence['trail'] {
+  if (!raw || typeof raw !== 'object')
+    return undefined;
+  return {
+    changes: raw.changes && typeof raw.changes === 'object' ? {
+      changes: changesOf(raw.changes.changes),
+      unchanged: Number(raw.changes.unchanged) || 0,
+      incomplete: raw.changes.incomplete === true || list(raw.changes.changes).length > MAX_CHANGES,
+    } : undefined,
+    before: pictureOf(raw.before),
+    steps: list(raw.steps).slice(-40).map(step => ({
+      n: Number(step?.n) || 0,
+      what: text(step?.what, 300),
+      outcome: step?.outcome === 'failed' || step?.outcome === 'refused' ? step.outcome : 'ran',
+      changes: changesOf(step?.changes),
+      picture: pictureOf(step?.picture),
+    })),
+    earlierSteps: Number(raw.earlierSteps) || 0,
+  };
+}
+
+function analysisOf(raw: any): Evidence['analysis'] {
+  if (!raw || typeof raw !== 'object')
+    return undefined;
+  const model = text(raw.model, 100);
+  return ['matches', 'differs', 'unclear'].includes(raw.verdict)
+    ? { model, verdict: raw.verdict, notes: list(raw.notes).slice(0, 5).map(note => text(note, 300)) }
+    : { model, unavailable: text(raw.unavailable, 300) || 'no usable answer' };
+}
+
 // The gateway is the only sender and it is paired by secret; this only keeps a malformed or
 // oversized message from breaking the prompt.
 function evidenceOf(raw: any): Evidence | undefined {
   if (!raw || typeof raw !== 'object')
     return undefined;
-  const text = (value: unknown, length: number) => String(value ?? '').slice(0, length);
   const facts = raw.facts && typeof raw.facts === 'object' ? {
     verb: text(raw.facts.verb, 80),
     kinds: Array.isArray(raw.facts.kinds) ? raw.facts.kinds.map((kind: unknown) => text(kind, 40)).slice(0, 10) : [],
@@ -238,18 +286,18 @@ function evidenceOf(raw: any): Evidence | undefined {
     } : undefined,
     input: raw.facts.input === undefined ? undefined : text(raw.facts.input, 400),
   } : undefined;
-  const shot = raw.screenshot;
-  const box = shot?.box;
-  const screenshot = shot && typeof shot.data === 'string' && shot.data.length < 8_000_000 && /^[A-Za-z0-9+/=]+$/.test(shot.data) && shot.width > 0 && shot.height > 0 ? {
-    data: shot.data as string,
-    width: Number(shot.width),
-    height: Number(shot.height),
+  const box = raw.screenshot?.box;
+  const picture = pictureOf(raw.screenshot);
+  const screenshot = picture && {
+    ...picture,
     box: box && [box.x, box.y, box.width, box.height].every(value => Number.isFinite(value)) ? { x: Number(box.x), y: Number(box.y), width: Number(box.width), height: Number(box.height) } : undefined,
-  } : undefined;
+  };
   return {
     facts,
     reasons: (Array.isArray(raw.reasons) ? raw.reasons : []).slice(0, 10).map((reason: unknown) => text(reason, 300)),
-    claim: raw.claim === undefined ? undefined : text(raw.claim, 400),
+    claim: raw.claim === undefined ? undefined : text(raw.claim, 1100),
     screenshot,
+    trail: trailOf(raw.trail),
+    analysis: analysisOf(raw.analysis),
   };
 }

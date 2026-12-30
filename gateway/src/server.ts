@@ -19,6 +19,7 @@ export type McpServerOptions = {
   tokens: Record<Role, string>;
   toolbox: Toolbox;
   extension: { status: () => { connected: boolean, build: string }, reload: () => Promise<void> };
+  policy: () => { rules: number, loaded_at: string, problem?: string };
   log: (message: string) => void;
 };
 
@@ -53,10 +54,13 @@ export function createMcpHttpServer(options: McpServerOptions): HttpServer {
   });
 }
 
+// No token is needed to read this, so it does not repeat what is wrong in the file.
+const health = ({ rules, loaded_at, problem }: { rules: number, loaded_at: string, problem?: string }) => ({ rules, loaded_at, last_change_applied: !problem });
+
 async function handle(options: McpServerOptions, request: IncomingMessage, response: ServerResponse): Promise<void> {
   const path = new URL(request.url ?? '/', 'http://localhost').pathname;
   if (path === '/healthz') {
-    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, extension: options.extension.status() }));
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ ok: true, extension: options.extension.status(), policy: health(options.policy()) }));
     return;
   }
   // For scripts/extension.sh: makes the browser load the extension build that is on disk.

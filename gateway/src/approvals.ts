@@ -45,14 +45,14 @@ export type ApprovalResult = { answer: Answer, reason?: string, note?: string, t
 
 export class Approvals {
   private _bridge: ExtensionBridge;
-  private _timeoutSeconds: number;
+  private _timeoutSeconds: () => number;
   // Calls that wait on the same question share one prompt.
   private _shared = new Map<string, Promise<ApprovalResult>>();
   private _waiting = new Map<string, { request: ApprovalRequest, since: number }>();
 
-  constructor(bridge: ExtensionBridge, timeoutSeconds: number) {
+  constructor(bridge: ExtensionBridge, timeoutSeconds: number | (() => number)) {
     this._bridge = bridge;
-    this._timeoutSeconds = timeoutSeconds;
+    this._timeoutSeconds = typeof timeoutSeconds === 'function' ? timeoutSeconds : () => timeoutSeconds;
   }
 
   get pending(): number {
@@ -92,7 +92,7 @@ export class Approvals {
     if (!this._bridge.connected && !client)
       return { answer: 'deny', reason: 'the browser extension is not connected, so nobody can be asked' };
     const approvalId = randomUUID();
-    const timeoutSeconds = request.timeoutSeconds ?? this._timeoutSeconds;
+    const timeoutSeconds = request.timeoutSeconds ?? this._timeoutSeconds();
     this._waiting.set(approvalId, { request, since: Date.now() });
     const abort = new AbortController();
     try {

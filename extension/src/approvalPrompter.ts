@@ -18,8 +18,20 @@ export type Evidence = {
   reasons: string[];
   // The client's own description of the element: unverified.
   claim?: string;
-  screenshot?: { data: string, width: number, height: number, box?: { x: number, y: number, width: number, height: number } };
+  screenshot?: Picture & { box?: { x: number, y: number, width: number, height: number } };
+  // Recorded by the gateway: the page against the page before the first action. See gateway/src/changes.ts.
+  trail?: {
+    changes?: { changes: Change[], unchanged: number, incomplete: boolean };
+    before?: Picture;
+    steps: { n: number, what: string, outcome: 'ran' | 'failed' | 'refused', changes: Change[], picture?: Picture }[];
+    earlierSteps: number;
+  };
+  // Another model's reading of it: advice.
+  analysis?: { model: string, verdict?: 'matches' | 'differs' | 'unclear', notes?: string[], unavailable?: string };
 };
+
+export type Picture = { data: string, width: number, height: number };
+export type Change = { field: string, kind: 'changed' | 'added' | 'removed', before?: string, after?: string };
 
 export type ApprovalDetails = {
   approvalId: string;
@@ -70,7 +82,7 @@ export class ApprovalPrompter {
     });
     const url = chrome.runtime.getURL(`approve.html?id=${encodeURIComponent(details.approvalId)}`);
     // With a picture of the page the prompt needs room; without one it stays small.
-    const size = details.evidence?.screenshot ? { width: 600, height: 860 } : details.evidence?.facts ? { width: 520, height: 640 } : { width: 460, height: details.kind === 'review' ? 520 : 420 };
+    const size = details.evidence?.screenshot || details.evidence?.trail ? { width: 600, height: 860 } : details.evidence?.facts ? { width: 520, height: 640 } : { width: 460, height: details.kind === 'review' ? 520 : 420 };
     const window = await chrome.windows.create({ url, type: 'popup', ...size, focused: true }).catch(() => undefined);
     this._notify(details);
     const pending = this._pending.get(details.approvalId);

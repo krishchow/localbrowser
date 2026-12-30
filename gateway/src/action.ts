@@ -6,10 +6,13 @@
 // screenshot is taken by the browser and does not depend on the page's script.
 
 import type { Locator, Page } from 'playwright';
+import type { Analysis } from './analysis.ts';
+import type { Trail } from './changes.ts';
 import type { Rule } from './policy.ts';
 
-export const ACTION_KINDS = ['submit', 'sensitive-form', 'upload', 'dialog', 'uninspected'] as const;
+export const ACTION_KINDS = ['submit', 'script-form', 'sensitive-form', 'upload', 'dialog', 'uninspected'] as const;
 // submit          submits a form with method POST
+// script-form     submits a form that names no method or address, so script in the page handles it
 // sensitive-form  submits a form that holds a password or payment-card field
 // upload          gives the page files
 // dialog          accepts a dialog the page opened ("Are you sure?")
@@ -48,6 +51,10 @@ export type Evidence = {
   // The client's own words: unverified.
   claim?: string;
   screenshot?: Screenshot;
+  // How the page differs from before the client's first action, and what was done to get there.
+  trail?: Trail;
+  // Another model's reading of the above: advice, not a fact.
+  analysis?: Analysis;
 };
 
 type Probe = {
@@ -57,6 +64,8 @@ type Probe = {
   submits: boolean;
   method: string;
   action: string;
+  // The form says itself where it goes or how.
+  addressed: boolean;
   fields: FormField[];
   hidden: number;
   more: number;
@@ -95,11 +104,12 @@ function probe(el: Element, enter: boolean): Probe {
     // Enter in a one-line field submits its form.
     submits = tag === 'input' && !['checkbox', 'radio', 'file', 'button', 'reset', 'range', 'color'].includes(type);
   }
-  const result: Probe = { tag, type, label, submits, method: '', action: '', fields: [], hidden: 0, more: 0, sensitive: false };
+  const result: Probe = { tag, type, label, submits, method: '', action: '', addressed: false, fields: [], hidden: 0, more: 0, sensitive: false };
   if (!form || !submits)
     return result;
 
   const method = (attribute(submitter ?? form, 'formmethod') || attribute(form, 'method') || 'get').toLowerCase();
+  result.addressed = ['action', 'method'].some(name => form.hasAttribute(name)) || !!submitter?.hasAttribute('formaction') || !!submitter?.hasAttribute('formmethod');
   result.method = method === 'post' || method === 'dialog' ? method : 'get';
   const target = (submitter && submitter.hasAttribute('formaction') ? attribute(submitter, 'formaction') : attribute(form, 'action'));
   try {
@@ -148,6 +158,8 @@ function factsFrom(verb: string, found: Probe, input?: string): ActionFacts {
   const kinds: ActionKind[] = [];
   if (found.submits && found.method === 'post')
     kinds.push('submit');
+  if (found.submits && !found.addressed)
+    kinds.push('script-form');
   if (found.submits && found.sensitive)
     kinds.push('sensitive-form');
   return {
@@ -232,6 +244,8 @@ export function reasonsFor(facts: ActionFacts, rule: Rule | undefined): string[]
   const listed = (kind: ActionKind) => facts.kinds.includes(kind) && (!rule?.actions || rule.actions.includes(kind));
   if (listed('submit'))
     reasons.push(`It submits a form to ${shortUrl(facts.form?.action ?? '')}.`);
+  if (listed('script-form'))
+    reasons.push('It submits a form that script in the page handles, so where it goes cannot be read.');
   if (listed('sensitive-form'))
     reasons.push('The form holds a password or payment-card field.');
   if (listed('upload'))
@@ -254,16 +268,26 @@ export function shortUrl(url: string): string {
   }
 }
 
+// A page that shows a dialog answers no script until the dialog is closed.
+export async function inTime<T>(work: Promise<T>, ms: number): Promise<T> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([work, new Promise<never>((_, fail) => { timer = setTimeout(() => fail(new Error('too slow')), ms); })]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 // A picture of the page as it is now, with where the target sits. Undefined when the browser
 // does not produce one in time, for example for a window that is not being drawn.
-export async function capture(page: Page | undefined, locator?: Locator): Promise<Screenshot | undefined> {
+export async function capture(page: Page | undefined, locator?: Locator, { quality = 60, timeout = 5000 } = {}): Promise<Screenshot | undefined> {
   if (!page)
     return undefined;
   try {
     if (locator)
       await locator.scrollIntoViewIfNeeded({ timeout: 2000 }).catch(() => {});
-    const size = await page.evaluate('({ width: innerWidth, height: innerHeight })') as { width: number, height: number };
-    const image = await page.screenshot({ type: 'jpeg', quality: 60, scale: 'css', timeout: 5000 });
+    const size = await inTime(page.evaluate('({ width: innerWidth, height: innerHeight })'), 1500) as { width: number, height: number };
+    const image = await page.screenshot({ type: 'jpeg', quality, scale: 'css', timeout });
     const box = locator ? await locator.boundingBox({ timeout: 2000 }).catch(() => null) : null;
     const onScreen = box && box.width > 0 && box.height > 0 && box.x < size.width && box.y < size.height && box.x + box.width > 0 && box.y + box.height > 0;
     return { data: image.toString('base64'), width: size.width, height: size.height, box: onScreen ? box : undefined };
