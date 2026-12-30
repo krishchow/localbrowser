@@ -7,6 +7,8 @@
 // script holding the caller token) therefore approves its own actions; `prompt_in_client: false`
 // in the policy keeps every decision in the browser.
 
+import { describeChange } from './changes.ts';
+
 import type { ApprovalRequest, ApprovalResult } from './approvals.ts';
 
 export type ClientForm = { message: string, requestedSchema: { type: 'object', properties: Record<string, object>, required: string[] } };
@@ -15,6 +17,20 @@ export type ClientAnswer = { action: string, content?: Record<string, unknown> |
 export type ClientPrompt = (form: ClientForm, options: { signal: AbortSignal, timeoutMs: number }) => Promise<ClientAnswer>;
 
 const WHO: Record<string, string> = { caller: 'This client', agent: 'The agent on your inference machine' };
+
+export const VERDICTS = {
+  matches: 'What happened matches the description.',
+  differs: 'What happened does not match the description.',
+  unclear: 'Not enough to compare.',
+};
+
+// A form is no place for a hundred lines. The Chrome prompt has them all.
+function some(lines: string[], most: number, latest = false): string[] {
+  const shown = latest ? lines.slice(-most) : lines.slice(0, most);
+  const left = lines.length - shown.length;
+  const marked = shown.map(line => latest ? line : `- ${line}`);
+  return !left ? marked : latest ? [`(${left} earlier, listed in Chrome)`, ...marked] : [...marked, `- and ${left} more, listed in Chrome`];
+}
 
 export function formFor(request: ApprovalRequest): ClientForm {
   const who = WHO[request.role] ?? 'A client';
@@ -44,6 +60,26 @@ export function formFor(request: ApprovalRequest): ClientForm {
       if (unlisted)
         lines.push(`- and ${unlisted} field${unlisted === 1 ? '' : 's'} not listed`);
     }
+  }
+  const { trail, analysis } = request.evidence ?? {};
+  if (trail) {
+    lines.push('', 'What changed on the page, compared by the gateway:');
+    if (!trail.changes)
+      lines.push('- Not known: no action has been taken on this page yet, or it could not be read.');
+    else {
+      lines.push(...some(trail.changes.changes.map(describeChange), 20), `- ${trail.changes.unchanged} other field${trail.changes.unchanged === 1 ? '' : 's'} unchanged`);
+      if (trail.changes.incomplete)
+        lines.push('- Some fields could not be compared.');
+    }
+    if (trail.steps.length)
+      lines.push('', 'Steps so far:', ...some(trail.steps.map(step => `${step.n}. ${step.what}${step.outcome === 'ran' ? '' : ` (${step.outcome})`}`), 12, true));
+  }
+  if (analysis) {
+    lines.push('', `Second opinion from ${analysis.model} (advice, can be wrong):`);
+    if ('unavailable' in analysis)
+      lines.push(`- Not available: ${analysis.unavailable}.`);
+    else
+      lines.push(`- ${VERDICTS[analysis.verdict]}`, ...analysis.notes.map(note => `- ${note}`));
   }
   if (request.evidence?.claim)
     lines.push('', `How the client describes the target (not checked): ${request.evidence.claim}`);

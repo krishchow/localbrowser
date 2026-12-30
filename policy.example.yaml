@@ -1,4 +1,6 @@
-# Copy to policy.yaml and restart the gateway. An empty or missing policy.yaml means these same defaults.
+# Copy to policy.yaml. An empty or missing policy.yaml means these same defaults. The gateway reads
+# the file again when it changes; a change with a mistake in it is not applied, and session_check
+# and the gateway's log say so.
 #
 # For every browser tool call the gateway takes the page it acts on (or, for a navigation, the
 # page it goes to) and checks the rules in order. The first rule that matches decides:
@@ -17,6 +19,7 @@
 #   tools  classes read | navigate | act | code, tool names, or all
 #   actions  what the action does, read from the page by the gateway:
 #              submit          submits a form by POST
+#              script-form     submits a form that names no method or address: script handles it
 #              sensitive-form  submits a form that holds a password or payment-card field
 #              upload          gives the page files
 #              dialog          accepts a dialog the page opened
@@ -31,6 +34,8 @@ review_timeout_seconds: 600
 # in a terminal). The first answer counts. false keeps every decision in Chrome: choose that if a
 # caller's client could answer forms without showing them to you.
 prompt_in_client: true
+# A picture after each action, shown with the steps in a sign-off prompt. Kept in memory only.
+step_pictures: true
 
 rules:
   # Script in a signed-in page can do anything the page can. Needs ENABLE_CODE_TOOLS=true as well.
@@ -44,6 +49,16 @@ rules:
     effect: review
   - tools: [act]
     targets: ['^(send|delete|remove|pay|buy|purchase|place (my |your |the )?order|order now|confirm|publish|post|transfer|unsubscribe|book now|donate|submit|check ?out)\b']
+    effect: review
+
+  # Admin consoles: Save and Apply change live systems, and are rarely an ordinary form.
+  - tools: [act]
+    sites: [console.cloud.google.com, admin.google.com, '*.console.aws.amazon.com', portal.azure.com, entra.microsoft.com, dash.cloudflare.com]
+    targets: ['^(save|apply|update|delete|remove|disable|enable|reset|deploy)\b|^(create|ok|done)$']
+    effect: review
+  - tools: [act]
+    sites: [console.cloud.google.com, admin.google.com, '*.console.aws.amazon.com', portal.azure.com, entra.microsoft.com, dash.cloudflare.com]
+    actions: [script-form]
     effect: review
 
   # Pages where a click can spend money or change an account: confirm each action.

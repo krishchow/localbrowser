@@ -404,6 +404,40 @@ body {
   max-width: none;
 }
 
+.changes ins {
+  text-decoration: none;
+  background: rgba(46, 160, 67, 0.18);
+}
+
+.changes del {
+  background: rgba(248, 81, 73, 0.18);
+}
+
+.analysis {
+  padding: 6px 10px;
+  border: 1px solid var(--color-border-default);
+  border-radius: 6px;
+}
+
+.analysis-differs {
+  border-color: #cf222e;
+}
+
+.trail summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.trail-step {
+  margin-top: 10px;
+}
+
+.trail-shot img {
+  width: 100%;
+  border: 1px solid var(--color-border-default);
+  border-radius: 6px;
+}
+
 /* The buttons stay in reach under a long prompt. The card clips its content, so the footer is
    fixed to the window; the page's bottom padding leaves room for it. */
 .sticky-footer {

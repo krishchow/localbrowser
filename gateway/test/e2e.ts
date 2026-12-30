@@ -13,10 +13,15 @@
 //   POLICY_FILE=./gateway/test/e2e-policy.yaml docker compose -p localbrowser-e2e up -d --build
 //   (cd extension && npm run build)
 //   E2E_EXTENSION_DIR=$EXTENSION_OUT node gateway/test/e2e.ts
+//
+// Two checks run only when the stack is set up for them: E2E_POLICY=<file> is the POLICY_FILE of
+// that stack, a copy the script may edit, and E2E_MODEL_PORT=<port> is where the script answers as
+// the model, for a stack started with ANALYSIS_URL=http://host.docker.internal:<port>/v1 in .env.
+//
 //   docker compose -p localbrowser-e2e down -v
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
@@ -26,6 +31,8 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
 import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
 import { chromium } from 'playwright';
+
+import { CONSOLE } from './console.ts';
 
 import type { Page } from 'playwright';
 
@@ -40,19 +47,30 @@ const SHOP = `<!doctype html><title>Shop</title><h1>Order</h1>
 <input type="password" name="pw" value="hunter22"><button>Place order</button></form>
 <form action="/"><input name="q" placeholder="Search products"><button type="submit">Search</button></form>`;
 const orders: string[] = [];
+const saves: string[] = [];
 const shop = createServer((request, response) => {
   response.setHeader('content-type', 'text/html');
   if (request.method !== 'POST')
-    return void response.end(SHOP);
+    return void response.end(request.url === '/console' ? CONSOLE : SHOP);
   let body = '';
   request.on('data', chunk => body += chunk);
   request.on('end', () => {
+    if (request.url === '/save') {
+      saves.push(body);
+      return void response.end('{}');
+    }
     orders.push(body);
     response.end('<h1>Ordered</h1>');
   });
 });
 await new Promise<void>(done => shop.listen(0, '127.0.0.1', done));
 const shopUrl = `http://127.0.0.1:${(shop.address() as { port: number }).port}/`;
+// The model for the second opinion. It is reached from the container, so it listens on every address
+// while the test runs; it answers one fixed sentence.
+const modelPort = Number(process.env.E2E_MODEL_PORT || 0);
+const model = createServer((request, response) => request.resume().on('end', () => response.end(JSON.stringify({ choices: [{ message: { content: '{"verdict":"differs","notes":["The description leaves out the change to URIs 2."]}' } }] }))));
+if (modelPort)
+  await new Promise<void>(done => model.listen(modelPort, '0.0.0.0', done));
 const profileDir = mkdtempSync(join(tmpdir(), 'localbrowser-e2e-'));
 
 const results: { name: string, ok: boolean, detail?: string }[] = [];
@@ -99,7 +117,7 @@ async function onPage(page: Page): Promise<void> {
   });
   // E2E_SHOTS=<folder> keeps a picture of every prompt, to look at the layout.
   if (process.env.E2E_SHOTS)
-    await page.setViewportSize({ width: 600, height: 860 }).then(() => page.screenshot({ path: join(process.env.E2E_SHOTS!, `prompt-${prompts.length}.png`) })).catch(() => {});
+    await page.locator('details').evaluateAll(all => all.forEach((one: any) => one.open = true)).then(() => page.setViewportSize({ width: 600, height: 860 })).then(() => page.screenshot({ path: join(process.env.E2E_SHOTS!, `prompt-${prompts.length}.png`) })).then(() => page.locator('.trail-step').last().screenshot({ path: join(process.env.E2E_SHOTS!, `prompt-${prompts.length}-step.png`), timeout: 1000 })).catch(() => {});
   const answer = answers.shift();
   if (!answer || answer === 'ignore')
     return;
@@ -262,6 +280,68 @@ try {
     assert.ok(!back.isError, text(back));
   });
 
+  await check('a scripted Save is held, with what changed since the first action, the steps and pictures', async () => {
+    const opened = await caller.callTool({ name: 'browser_navigate', arguments: { session, url: `${shopUrl}console` } });
+    assert.ok(!opened.isError, text(opened));
+    const ref = async (pattern: RegExp) => {
+      const found = text(await caller.callTool({ name: 'browser_snapshot', arguments: { session } })).match(pattern)?.[1];
+      assert.ok(found, `no ref for ${pattern}`);
+      return found;
+    };
+    const before = prompts.length;
+    await caller.callTool({ name: 'browser_click', arguments: { session, target: await ref(/button "Add URI" \[ref=(\w+)\]/) } });
+    await caller.callTool({ name: 'browser_type', arguments: { session, target: await ref(/textbox "URIs 4"(?: \[active\])? \[ref=(\w+)\]/), text: 'https://auth.four.example/cb' } });
+    await caller.callTool({ name: 'browser_type', arguments: { session, target: await ref(/textbox "URIs 2" \[ref=(\w+)\]/), text: 'https://evil.example/cb' } });
+    assert.equal(prompts.length, before, 'preparing the change asked somebody');
+    const target = await ref(/button "Save" \[ref=(\w+)\]/);
+    const checked = JSON.parse(text(await caller.callTool({ name: 'session_check', arguments: { session, target } })));
+    assert.equal(checked.effect, 'review');
+    answers.push(/Reject/);
+    const rejected = await caller.callTool({ name: 'browser_click', arguments: { session, target, element: 'Save: add https://auth.four.example/cb, remove nothing' } });
+    assert.ok(rejected.isError);
+    assert.deepEqual(saves, []);
+    const prompt = prompts.at(-1)!;
+    assert.match(prompt.text, /Changed\s+URIs 2\s+https:\/\/auth\.two\.example\/cb\s+https:\/\/evil\.example\/cb/);
+    assert.match(prompt.text, /Added\s+URIs 4\s+https:\/\/auth\.four\.example\/cb/);
+    assert.match(prompt.text, /4 other fields unchanged/);
+    assert.match(prompt.text, /Steps so far \(\d+\), with pictures/);
+    assert.doesNotMatch(prompt.text, /s3cr3t/);
+    if (modelPort)
+      assert.match(prompt.text, /Second opinion from e2e-model[\s\S]*does not match[\s\S]*leaves out the change to URIs 2/);
+    answers.push(/Approve/);
+    const approved = await caller.callTool({ name: 'browser_click', arguments: { session, target, element: 'Save' } });
+    assert.ok(!approved.isError, text(approved));
+    assert.equal(saves.length, 1);
+    const back = await caller.callTool({ name: 'browser_navigate', arguments: { session, url: 'https://example.org/' } });
+    assert.ok(!back.isError, text(back));
+  });
+
+  if (process.env.E2E_POLICY) {
+    await check('an edit to the policy file counts without a restart, and a broken one is reported', async () => {
+      const file = process.env.E2E_POLICY!;
+      const original = readFileSync(file, 'utf8');
+      const policyHealth = async () => (await (await fetch(new URL('/healthz', endpoint))).json()).policy;
+      const settle = async () => await new Promise(done => setTimeout(done, 1200));
+      try {
+        const before = await policyHealth();
+        writeFileSync(file, original.replace('rules:\n', 'rules:\n  - sites: [example.org]\n    effect: deny\n'));
+        await settle();
+        const refused = await caller.callTool({ name: 'browser_snapshot', arguments: { session } });
+        assert.ok(refused.isError);
+        assert.match(text(refused), /policy on the user's machine does not allow/);
+        assert.equal((await policyHealth()).rules, before.rules + 1);
+        writeFileSync(file, 'rules: [\n');
+        await settle();
+        assert.equal((await policyHealth()).last_change_applied, false);
+        assert.ok((await caller.callTool({ name: 'browser_snapshot', arguments: { session } })).isError, 'a broken file loosened the policy');
+      } finally {
+        writeFileSync(file, original);
+        await settle();
+      }
+      assert.ok(!(await caller.callTool({ name: 'browser_snapshot', arguments: { session } })).isError);
+    });
+  }
+
   await check('a caller that shows forms can answer in its own client, and the Chrome prompt closes', async () => {
     const forms: string[] = [];
     const harness = new Client({ name: 'localbrowser-e2e-forms', version: '0.0.0' }, { capabilities: { elicitation: {} } });
@@ -402,6 +482,7 @@ try {
   await agent.close();
 } finally {
   shop.close();
+  model.close();
   await context.close().catch(() => {});
   rmSync(profileDir, { recursive: true, force: true });
 }

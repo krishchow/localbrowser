@@ -1,9 +1,10 @@
+import { makeAnalyst } from './analysis.ts';
 import { Approvals } from './approvals.ts';
 import { AuditLog } from './audit.ts';
 import { ExtensionBridge } from './bridge/extension.ts';
 import { loadConfig } from './config.ts';
 import { OpenCode } from './dispatch/opencode.ts';
-import { loadPolicy } from './policy.ts';
+import { LivePolicy } from './livePolicy.ts';
 import { createMcpHttpServer } from './server.ts';
 import { SessionRegistry } from './sessions.ts';
 import { Tasks } from './tasks.ts';
@@ -12,8 +13,7 @@ import { Toolbox } from './tools.ts';
 const log = (message: string) => console.error(`${new Date().toISOString()} ${message}`);
 
 const config = loadConfig();
-const policy = loadPolicy(config.policyPath);
-log(`policy: ${policy.rules.length} rule(s), default ${policy.default}`);
+const live = new LivePolicy(config.policyPath, log);
 
 const bridge = new ExtensionBridge({ port: config.bridgePort, secret: config.extensionSecret, extensionId: config.extensionId, log });
 const sessions = new SessionRegistry(bridge, log);
@@ -22,14 +22,22 @@ await bridge.start();
 sessions.startIdleSweep(config.idleMinutes);
 
 const audit = new AuditLog(config.auditPath, log);
-const approvals = new Approvals(bridge, policy.approval_timeout_seconds);
+const approvals = new Approvals(bridge, () => live.current.approval_timeout_seconds);
 const tasks = config.opencode
   ? new Tasks({ opencode: new OpenCode(config.opencode), sessions, approvals, sessionWindow: config.sessionWindow, timeoutMinutes: config.opencode.timeoutMinutes, log })
   : undefined;
 log(tasks ? `tasks: agent host ${config.opencode!.url}, agent "${config.opencode!.agent}"` : 'tasks: off (OPENCODE_URL is empty)');
-const toolbox = new Toolbox({ sessions, policy, approvals, audit, enableCodeTools: config.enableCodeTools, sessionWindow: config.sessionWindow, tasks });
+const toolbox = new Toolbox({
+  sessions, approvals, audit, enableCodeTools: config.enableCodeTools, sessionWindow: config.sessionWindow, tasks,
+  // Read on every use: the file can change while the gateway runs.
+  get policy() { return live.current; },
+  policyStatus: () => live.status,
+  analyst: config.analysis && makeAnalyst(config.analysis),
+});
+log(config.analysis ? `analysis: ${config.analysis.model} at ${config.analysis.url}` : 'analysis: off (ANALYSIS_URL is empty)');
 
 const http = createMcpHttpServer({ port: config.mcpPort, tokens: { caller: config.callerToken, agent: config.agentToken }, toolbox, log,
+  policy: () => live.status,
   extension: { status: () => ({ connected: bridge.connected, build: bridge.extensionBuild }), reload: () => bridge.reloadExtension() } });
 http.listen(config.mcpPort, '0.0.0.0', () => log(`mcp: listening on port ${config.mcpPort}, ${toolbox.list('caller').length} tools for callers`));
 

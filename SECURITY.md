@@ -27,6 +27,8 @@ to make automated traffic look human.
   ask every time, sign-off, or deny.
 - **Sign-off on actions that commit**, enforced by the gateway from what it reads on the page,
   not left to the agent to ask for.
+- **The gateway's own record of the change** in each sign-off, so you do not depend on the client's
+  account of it.
 - **Script tools are off.** `browser_evaluate` and `browser_run_code_unsafe` are not listed
   unless you turn them on, and the default policy denies them.
 - **Stop.** One button detaches every session.
@@ -46,6 +48,15 @@ to make automated traffic look human.
   unreviewed commit; it does not remove it.
 - **Page content reaches the client**, including the value of a filled password field in a
   snapshot. Do not let an agent you do not trust read pages you would not show it.
+- **Whoever can write `policy.yaml` decides the policy**, and an edit counts at once. The container
+  cannot write it, but an assistant with a shell on your machine can.
+- **The second opinion can be wrong or misled.** It reads text from the page, which may be written to
+  steer it. When it is on, the page's address, and the changed and submitted field values, go to the
+  model server you named; passwords, card numbers and one-time codes, as far as they can be
+  recognized, do not. It is off unless you set it up.
+- **Pictures of the pages an agent works on are held in the gateway's memory** until the session ends
+  or the change is signed off. They are not written to disk. `step_pictures: false` turns off those
+  taken after each action.
 - **Prompt injection.** A page can contain text written to steer the agent. The policy and the
   sign-off limit what a steered agent can do; they do not stop it from being steered.
 - **The debugger permission.** The extension holds Chrome's `debugger` permission, as the

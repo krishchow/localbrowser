@@ -16,6 +16,12 @@ rules:
   - sites: [example.org]
     tools: [read, navigate]
     effect: allow
+  # The console page that the test serves itself.
+  - sites: ['127.0.0.1']
+    urls: ['/console$']
+    tools: [act]
+    targets: ['^save\b']
+    effect: review
   # The order page that the test serves itself.
   - sites: ['127.0.0.1']
     effect: allow

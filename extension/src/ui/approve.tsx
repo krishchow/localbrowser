@@ -9,7 +9,7 @@ import { createRoot } from 'react-dom/client';
 import { Button, PageHeader } from './tabItem';
 import * as icons from './icons';
 
-import type { ApprovalDetails, Evidence } from '../approvalPrompter';
+import type { ApprovalDetails, Change, Evidence, Picture } from '../approvalPrompter';
 import type { PageMessage } from '../types';
 
 const approvalId = new URLSearchParams(window.location.search).get('id') ?? '';
@@ -19,6 +19,73 @@ const WHO: Record<string, string> = {
   agent: 'The agent on your inference machine',
 };
 
+const Value: React.FC<{ value: string | undefined }> = ({ value }) => value ? <>{value}</> : <span className='muted'>empty</span>;
+
+const ChangeRow: React.FC<{ change: Change }> = ({ change }) => (
+  <tr className={`change-${change.kind}`}>
+    <th>{change.kind === 'added' ? 'Added' : change.kind === 'removed' ? 'Removed' : 'Changed'}</th>
+    <td>
+      <div className='muted'>{change.field}</div>
+      {change.before !== undefined && <div><del><Value value={change.before} /></del></div>}
+      {change.after !== undefined && <div><ins><Value value={change.after} /></ins></div>}
+    </td>
+  </tr>
+);
+
+const Shot: React.FC<{ picture: Picture, alt: string }> = ({ picture, alt }) => (
+  <div className='trail-shot'><img alt={alt} src={`data:image/jpeg;base64,${picture.data}`} /></div>
+);
+
+const VERDICTS = {
+  matches: 'What happened matches the description.',
+  differs: 'What happened does not match the description.',
+  unclear: 'Not enough to compare.',
+};
+
+// How the page differs from before the client touched it, compared by the gateway.
+const ChangesView: React.FC<{ evidence: Evidence }> = ({ evidence: { trail, analysis } }) => (
+  <>
+    {trail && (
+      <div>
+        <div className='evidence-title'>What changed on the page, compared by the gateway</div>
+        {trail.changes ? (
+          <>
+            <table className='evidence-table changes'><tbody>{trail.changes.changes.map((change, index) => <ChangeRow key={index} change={change} />)}</tbody></table>
+            <div className='muted'>
+              {trail.changes.changes.length === 0 && 'No field was changed. '}
+              {trail.changes.unchanged} {trail.changes.changes.length ? 'other ' : ''}field{trail.changes.unchanged === 1 ? '' : 's'} unchanged.
+              {trail.changes.incomplete && ' Some fields could not be compared.'} Only form fields are compared.
+            </div>
+          </>
+        ) : <div className='muted'>Not known: no action has been taken on this page yet, or it could not be read.</div>}
+      </div>
+    )}
+    {analysis && (
+      <div>
+        <div className='evidence-title'>Second opinion from {analysis.model} (advice, can be wrong)</div>
+        {analysis.verdict
+          ? <div className={`analysis analysis-${analysis.verdict}`}>{VERDICTS[analysis.verdict]}<ul className='evidence-reasons'>{analysis.notes?.map((note, index) => <li key={index}>{note}</li>)}</ul></div>
+          : <div className='muted'>Not available: {analysis.unavailable}.</div>}
+      </div>
+    )}
+  </>
+);
+
+const StepsView: React.FC<{ trail: NonNullable<Evidence['trail']> }> = ({ trail }) => (
+  <details className='trail'>
+    <summary>Steps so far ({trail.steps.length + trail.earlierSteps}){trail.before ? ', with pictures' : ''}</summary>
+    {trail.earlierSteps > 0 && <div className='muted'>{trail.earlierSteps} earlier steps are not listed.</div>}
+    {trail.before && <div><div className='muted'>This page before the first action on it</div><Shot picture={trail.before} alt='The page before the first action' /></div>}
+    {trail.steps.map(step => (
+      <div key={step.n} className='trail-step'>
+        <div>{step.n}. {step.what}{step.outcome !== 'ran' && <strong> ({step.outcome})</strong>}</div>
+        {step.changes.length > 0 && <table className='evidence-table changes'><tbody>{step.changes.map((change, index) => <ChangeRow key={index} change={change} />)}</tbody></table>}
+        {step.picture && <Shot picture={step.picture} alt={`The page after step ${step.n}`} />}
+      </div>
+    ))}
+  </details>
+);
+
 // What the gateway itself read from the page, kept apart from what the client says about it.
 const EvidenceView: React.FC<{ evidence: Evidence }> = ({ evidence }) => {
   const { facts, screenshot } = evidence;
@@ -26,6 +93,13 @@ const EvidenceView: React.FC<{ evidence: Evidence }> = ({ evidence }) => {
   const extra = form ? [form.more ? `${form.more} more` : '', form.hidden ? `${form.hidden} hidden` : ''].filter(Boolean).join(', ') : '';
   return (
     <div className='evidence'>
+      {evidence.claim && (
+        <div>
+          <div className='evidence-title'>How the client describes the target (not checked)</div>
+          <div className='evidence-claim'>{evidence.claim}</div>
+        </div>
+      )}
+      <ChangesView evidence={evidence} />
       {evidence.reasons.length > 0 && (
         <div>
           <div className='evidence-title'>Why you are asked</div>
@@ -80,12 +154,7 @@ const EvidenceView: React.FC<{ evidence: Evidence }> = ({ evidence }) => {
           </div>
         </div>
       ) : <div className='muted'>No picture: the browser did not draw the page in time. Check the page itself, in the window behind this one.</div>}
-      {evidence.claim && (
-        <div>
-          <div className='evidence-title'>How the client describes the target (not checked)</div>
-          <div className='evidence-claim'>{evidence.claim}</div>
-        </div>
-      )}
+      {evidence.trail && evidence.trail.steps.length > 0 && <StepsView trail={evidence.trail} />}
     </div>
   );
 };

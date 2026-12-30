@@ -6,10 +6,7 @@
 // build in Playwright's cache is used. Without any, these tests are skipped and say so.
 
 import assert from 'node:assert/strict';
-import { existsSync, readdirSync } from 'node:fs';
 import { createServer } from 'node:http';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
 import { after, before, test } from 'node:test';
 
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -20,6 +17,7 @@ import { chromium } from 'playwright';
 import { actionOf, capture, fingerprint, inspectAction } from '../src/action.ts';
 import { DEFAULT_POLICY, decide, validatePolicy } from '../src/policy.ts';
 import { Toolbox } from '../src/tools.ts';
+import { findChromium } from './chromium.ts';
 
 import type { Browser, BrowserContext, Page } from 'playwright';
 import type { ApprovalRequest, ApprovalResult } from '../src/approvals.ts';
@@ -38,30 +36,6 @@ const PAGE = `<!doctype html><title>Shop</title>
 <button id="del" onclick="document.title = 'deleted'">Delete account</button>
 <button id="more" onclick="document.title = 'more'">Show more</button>
 <input id="chat" placeholder="Send a message">`;
-
-function findChromium(): string | undefined {
-  if (process.env.E2E_CHROMIUM)
-    return process.env.E2E_CHROMIUM;
-  const cache = join(homedir(), 'Library', 'Caches', 'ms-playwright');
-  const linuxCache = join(homedir(), '.cache', 'ms-playwright');
-  for (const root of [cache, linuxCache]) {
-    if (!existsSync(root))
-      continue;
-    const builds = readdirSync(root).filter(name => /^chromium-\d+$/.test(name)).sort((a, b) => Number(b.split('-')[1]) - Number(a.split('-')[1]));
-    for (const build of builds) {
-      for (const candidate of [
-        join(root, build, 'chrome-mac-arm64', 'Google Chrome for Testing.app', 'Contents', 'MacOS', 'Google Chrome for Testing'),
-        join(root, build, 'chrome-mac', 'Chromium.app', 'Contents', 'MacOS', 'Chromium'),
-        join(root, build, 'chrome-linux', 'chrome'),
-        join(root, build, 'chrome-linux64', 'chrome'),
-      ]) {
-        if (existsSync(candidate))
-          return candidate;
-      }
-    }
-  }
-  return undefined;
-}
 
 let browser: Browser | undefined;
 let context: BrowserContext;
