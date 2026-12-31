@@ -5,7 +5,7 @@
 // It is read with script in the page's own world, so a hostile page could lie to it; the
 // screenshot is taken by the browser and does not depend on the page's script.
 
-import type { Locator, Page } from 'playwright';
+import type { ElementHandle, Locator, Page } from 'playwright';
 import type { Analysis } from './analysis.ts';
 import type { Trail } from './changes.ts';
 import type { Rule } from './policy.ts';
@@ -44,6 +44,9 @@ export type Screenshot = {
   box?: { x: number, y: number, width: number, height: number };
 };
 
+export type Box = NonNullable<Screenshot['box']>;
+export type CloseUp = Omit<Screenshot, 'box'> & { boxes: Box[], of: number };
+
 // Everything the prompt shows that the gateway itself established.
 export type Evidence = {
   facts?: ActionFacts;
@@ -51,6 +54,8 @@ export type Evidence = {
   // The client's own words: unverified.
   claim?: string;
   screenshot?: Screenshot;
+  // The changed and added fields that fit in one picture, and how many there are to show.
+  closeUp?: CloseUp;
   // How the page differs from before the client's first action, and what was done to get there.
   trail?: Trail;
   // Another model's reading of the above: advice, not a fact.
@@ -292,9 +297,26 @@ export async function capture(page: Page | undefined, locator?: Locator, { quali
     const size = await inTime(page.evaluate('({ width: innerWidth, height: innerHeight })'), 1500) as { width: number, height: number };
     const image = await page.screenshot({ type: 'jpeg', quality, scale: 'css', timeout });
     const box = locator ? await locator.boundingBox({ timeout: 2000 }).catch(() => null) : null;
-    const onScreen = box && box.width > 0 && box.height > 0 && box.x < size.width && box.y < size.height && box.x + box.width > 0 && box.y + box.height > 0;
-    return { data: image.toString('base64'), width: size.width, height: size.height, box: onScreen ? box : undefined };
+    return { data: image.toString('base64'), width: size.width, height: size.height, box: box && isOnScreen(box, size) ? box : undefined };
   } catch {
     return undefined;
   }
+}
+
+function isOnScreen(box: Box, size: { width: number, height: number }): boolean {
+  return box.width > 0 && box.height > 0 && box.x < size.width && box.y < size.height && box.x + box.width > 0 && box.y + box.height > 0;
+}
+
+// A second picture, with the changed fields in view: in a long list they are nowhere near the
+// button. It leaves the page scrolled there, which is where the user should look.
+export async function closeUp(page: Page | undefined, elements: ElementHandle[]): Promise<CloseUp | undefined> {
+  if (!page || !elements.length)
+    return undefined;
+  await inTime(elements[0].scrollIntoViewIfNeeded({ timeout: 2000 }), 2500).catch(() => {});
+  const picture = await capture(page, undefined, { quality: 80 });
+  if (!picture)
+    return undefined;
+  const found = await Promise.all(elements.map(element => inTime(element.boundingBox(), 1500).catch(() => null)));
+  const boxes = found.filter(box => box !== null).filter(box => isOnScreen(box, picture));
+  return boxes.length ? { data: picture.data, width: picture.width, height: picture.height, boxes, of: elements.length } : undefined;
 }

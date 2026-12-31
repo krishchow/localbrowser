@@ -70,6 +70,12 @@ claude mcp add --transport http localbrowser http://127.0.0.1:8787/mcp \
   and how many fields are as they were. Under it are the steps taken, with a picture after each of
   the last eight. This is the gateway's own record, so an edit the client does not mention shows. If a
   field changes while you are looking, your approval does not count and you are asked again.
+- **Red boxes on the page** while a question is open: around the button and around each changed or
+  added field (up to 20). They take no clicks and are gone before the action runs. A held action's
+  Chrome prompt starts with a close-up of those fields, and the page is left scrolled to them. A
+  removed field has nothing to outline, so it is only in the list of changes. The boxes are drawn in
+  the page, so a hostile page could hide or move them: the pictures and the list of changes are what
+  to go by.
 - **Admin consoles** (Google Cloud and Workspace, AWS, Azure, Entra, Cloudflare): Save, Apply, Delete
   and the like are held by default, although no ordinary form is submitted there.
 - **A second opinion**, off by default: name a model server in `.env` (`ANALYSIS_URL`,
@@ -78,11 +84,13 @@ claude mcp add --transport http localbrowser http://127.0.0.1:8787/mcp \
 - **Prompts** appear in a small Chrome window, with a system notification in case you are in
   another app. No answer within the timeout is a denial.
 - **Prompts in your own client**: when the caller is a client that shows MCP elicitation forms
-  (Claude Code in a terminal, for one), the same question also appears there, with what the
-  gateway read from the page but without the picture. Whichever you answer first counts and the
-  other closes. The agent on the agent host never gets one. The answer comes from the client
-  program, so a client set up to answer forms by itself would approve its own actions;
-  `prompt_in_client: false` in the policy keeps every decision in Chrome.
+  (Claude Code in a terminal, for one), it asks you there whether it may use a site, and Chrome
+  stays out of the way unless the form is dismissed or cannot be shown. For a held action or a
+  sensitive page the question is in both places, because Chrome has the picture: whichever you
+  answer first counts and the other closes. The form is four lines, all that Claude Code shows: the
+  action, the totals and the first changes. The agent on the agent host never gets a form. The
+  answer comes from the client program, so a client set up to answer forms by itself would approve
+  its own actions; `prompt_in_client: false` in the policy keeps every decision in Chrome.
 - **Stop all sessions** on the extension's page (or any prompt) detaches everything at once.
 - **Tab groups**: dragging a tab out of a session's group takes it away from the agent; dragging
   one in hands it over.

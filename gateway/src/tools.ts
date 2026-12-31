@@ -1,18 +1,20 @@
 // The tool surface of the gateway: session_* tools, and the Playwright MCP browser_* tools
 // with a `session` argument added. Every browser call passes the policy before and after it runs.
 
-import { actionOf, capture, fingerprint, inspectAction, reasonsFor } from './action.ts';
+import { actionOf, capture, closeUp, fingerprint, inTime, inspectAction, reasonsFor } from './action.ts';
 import { ChangeTracker, describeStep } from './changes.ts';
 import { summarizeArgs } from './audit.ts';
+import { outline, visiblePart } from './outline.ts';
 import { decide, siteOf } from './policy.ts';
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { ActionFacts, Evidence, Inspection } from './action.ts';
 import type { Analyst } from './analysis.ts';
-import type { Approvals } from './approvals.ts';
+import type { ApprovalRequest, ApprovalResult, Approvals } from './approvals.ts';
 import type { AuditLog } from './audit.ts';
 import type { ClientPrompt } from './clientPrompt.ts';
 import type { PolicyStatus } from './livePolicy.ts';
+import type { Mark } from './outline.ts';
 import type { Policy, Role } from './policy.ts';
 import type { Session, SessionRegistry } from './sessions.ts';
 import type { Tasks } from './tasks.ts';
@@ -314,7 +316,7 @@ export class Toolbox {
     const url = session.currentPage?.url() ?? 'about:blank';
     const { state, ...recorded } = await this._recorded(session, url, summary);
     const shown = await this._evidence(session, undefined, [], undefined);
-    const result = await this._options.approvals.ask({
+    const result = await this._ask(session, shown.marks, {
       sessionId: session.id,
       sessionName: session.name,
       role,
@@ -369,7 +371,7 @@ export class Toolbox {
     // An action that is confirmed every time is confirmed against the page itself.
     const confirm = effect !== 'ask';
     const shown = confirm && act?.inspection ? await this._evidence(session, act.inspection, [], claimOf(act.args)) : undefined;
-    const { answer, reason } = await this._options.approvals.ask({
+    const { answer, reason } = await this._ask(session, shown?.marks ?? await this._target(act?.inspection), {
       sessionId: session.id,
       sessionName: session.name,
       role,
@@ -379,7 +381,8 @@ export class Toolbox {
       allowSession: effect === 'ask',
       showSession: confirm ? session.bridgeId : undefined,
       hideAfter: shown?.wasHidden,
-      evidence: shown?.evidence,
+      // Without a picture or reasons, but the prompt still names what is clicked or typed.
+      evidence: shown?.evidence ?? (act?.inspection ? { facts: act.inspection.facts, reasons: [] } : undefined),
       client,
     });
     if (answer === 'deny')
@@ -393,12 +396,11 @@ export class Toolbox {
   // the gateway read from the page next to the page itself; and the approval only counts if the
   // page is still as they saw it.
   private async _holdForReview(policy: Policy, session: Session, role: Role, tool: string, url: string, rule: number | string, inspection: Inspection, args: Record<string, unknown>, client?: ClientPrompt): Promise<Gate> {
-    const { approvals } = this._options;
     const { facts } = inspection;
     const matched = typeof rule === 'number' ? policy.rules[rule - 1] : undefined;
     const { state, ...recorded } = await this._recorded(session, url, claimOf(args), facts);
     const shown = await this._evidence(session, inspection, reasonsFor(facts, matched), claimOf(args));
-    const result = await approvals.ask({
+    const result = await this._ask(session, shown.marks, {
       sessionId: session.id,
       sessionName: session.name,
       role,
@@ -443,12 +445,40 @@ export class Toolbox {
 
   // A minimized window is not drawn, so it comes forward before the picture is taken. The prompt
   // puts it back when the user has answered.
-  private async _evidence(session: Session, inspection: Inspection | undefined, reasons: string[], claim: string | undefined): Promise<{ evidence: Evidence, wasHidden: boolean }> {
+  private async _evidence(session: Session, inspection: Inspection | undefined, reasons: string[], claim: string | undefined): Promise<{ evidence: Evidence, wasHidden: boolean, marks: Mark[] }> {
     const wasHidden = await this._options.sessions.setVisible(session.id, true).catch(() => false);
     if (wasHidden)
       await new Promise(done => setTimeout(done, 300));
     const screenshot = await capture(session.currentPage, inspection?.locator);
-    return { evidence: { facts: inspection?.facts, reasons, claim, screenshot }, wasHidden };
+    const changed = await this._tracker(session).marks(session.currentPage).catch(() => []);
+    const close = await closeUp(session.currentPage, changed.map(mark => mark.element));
+    return { evidence: { facts: inspection?.facts, reasons, claim, screenshot, closeUp: close }, wasHidden, marks: [...changed, ...await this._target(inspection)] };
+  }
+
+  private async _target(inspection: Inspection | undefined): Promise<Mark[]> {
+    if (!inspection?.locator)
+      return [];
+    const { facts, locator } = inspection;
+    try {
+      const element = await locator.elementHandle({ timeout: 1000 });
+      const part = element && (await inTime(element.evaluateHandle(visiblePart), 1000)).asElement();
+      return part ? [{ element: part as Mark['element'], tag: `${facts.verb}: waiting for your answer`, isTarget: true }] : [];
+    } catch {
+      return [];
+    }
+  }
+
+  // The boxes are on the page for exactly as long as the question is open.
+  private async _ask(session: Session, marks: Mark[], request: ApprovalRequest): Promise<ApprovalResult> {
+    const { review_timeout_seconds: review, approval_timeout_seconds: approval } = this._options.policy;
+    const clear = await outline(marks, Math.max(review, approval) + 60);
+    try {
+      return await this._options.approvals.ask(request);
+    } finally {
+      await clear();
+      for (const { element } of marks)
+        void element.dispose().catch(() => {});
+    }
   }
 }
 

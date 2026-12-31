@@ -1,5 +1,6 @@
 // Asks the person. The prompt is shown by the extension, on the machine that owns the browser,
-// and for a caller that can show forms also in that caller's own client (see clientPrompt.ts).
+// and for a caller that can show forms in that caller's own client (see clientPrompt.ts): there alone
+// for access to a site, in both for an action on a page.
 // The agent is never a place to answer.
 
 import { randomUUID } from 'node:crypto';
@@ -96,6 +97,16 @@ export class Approvals {
     this._waiting.set(approvalId, { request, since: Date.now() });
     const abort = new AbortController();
     try {
+      // Letting a client use a site: there is nothing to look at in the browser yet, so one prompt is
+      // enough, in the client. Chrome asks only if the client could not get an answer.
+      if (client && siteAccess(request)) {
+        const started = Date.now();
+        const result = await this._viaClient(request, client, abort.signal, timeoutSeconds);
+        const left = Math.ceil(timeoutSeconds - (Date.now() - started) / 1000);
+        if (result.byUser || result.timedOut || left <= 0 || !this._bridge.connected)
+          return result;
+        return await this._viaExtension(approvalId, wire, left);
+      }
       // The same question on every surface the user may be at. The first answer from a person
       // counts; a surface that gives none (dismissed, timed out, failed) leaves the others open.
       const surfaces: Promise<ApprovalResult>[] = [];
@@ -141,6 +152,11 @@ export class Approvals {
 
 // Resolves with the first result a person gave. When no surface got one, a timeout is reported
 // in preference to a surface that merely failed.
+// The question is whether the client may use this site at all, not one action on a page.
+function siteAccess(request: ApprovalRequest): boolean {
+  return request.kind !== 'review' && request.allowSession;
+}
+
 async function firstAnswer(surfaces: Promise<ApprovalResult>[]): Promise<ApprovalResult> {
   return await new Promise(resolve => {
     const unanswered: ApprovalResult[] = [];

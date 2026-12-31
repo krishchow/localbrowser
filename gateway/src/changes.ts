@@ -9,9 +9,11 @@
 // leave the page: a change in one is noticed by a digest and shown as "not shown".
 
 import { capture, inTime, shortUrl } from './action.ts';
+import { visiblePart } from './outline.ts';
 
-import type { Page } from 'playwright';
+import type { ElementHandle, Frame, Page } from 'playwright';
 import type { ActionFacts, Screenshot } from './action.ts';
+import type { Mark } from './outline.ts';
 
 export type Field = { name: string, type: string, value: string, digest: string };
 export type Change = { field: string, kind: 'changed' | 'added' | 'removed', before?: string, after?: string };
@@ -20,14 +22,16 @@ export type ChangeSet = { changes: Change[], unchanged: number, incomplete: bool
 export type Step = { n: number, what: string, outcome: 'ran' | 'failed' | 'refused', changes: Change[], picture?: Screenshot };
 export type Trail = { changes?: ChangeSet, before?: Screenshot, steps: Step[], earlierSteps: number };
 
-type Reading = { page: string, fields: Field[], incomplete: boolean };
+type Reading = { page: string, fields: Field[], incomplete: boolean, frames: { frame: Frame, fields: Field[] }[] };
 
 const MAX_FIELDS = 500;
 const MAX_STEPS = 40;
 const MAX_PICTURES = 8;
+const MAX_MARKS = 20;
 
-// Runs in the page. It must not use anything outside its own body.
-function readFields(limit: number): { born: number, fields: Field[], cut: boolean } {
+// Runs in the page. It must not use anything outside its own body. The elements, in the order of
+// the fields, are asked for only when they stay in the page behind a handle.
+function readFields([limit, withElements]: [number, boolean]): { born: number, fields: Field[], cut: boolean, elements?: Element[] } {
   const clean = (value: unknown) => String(value ?? '').replace(/\s+/g, ' ').trim();
   const cut = (text: string, length: number) => text.length > length ? `${text.slice(0, length)}…` : text;
   // 53 bits, so a change past the cut, or in a value that is not shown, is still noticed.
@@ -43,6 +47,7 @@ function readFields(limit: number): { born: number, fields: Field[], cut: boolea
     return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
   };
   const fields: Field[] = [];
+  const elements: Element[] = [];
   let over = false;
   const visit = (root: Document | ShadowRoot) => {
     for (const el of Array.from(root.querySelectorAll('*'))) {
@@ -76,17 +81,19 @@ function readFields(limit: number): { born: number, fields: Field[], cut: boolea
         value: secret && value ? `not shown (${value.length} characters)` : cut(value, 300),
         digest: digest(value),
       });
+      elements.push(el);
     }
   };
   visit(document);
-  return { born: performance.timeOrigin, fields, cut: over };
+  return { born: performance.timeOrigin, fields, cut: over, ...(withElements ? { elements } : {}) };
 }
 
 async function read(page: Page | undefined): Promise<Reading | undefined> {
   if (!page || !/^https?:/.test(page.url()))
     return undefined;
   const main = page.mainFrame();
-  const [top, ...others] = await Promise.allSettled([main, ...page.frames().filter(frame => frame !== main)].map(frame => inTime(frame.evaluate(readFields, MAX_FIELDS), 1000)));
+  const frames = [main, ...page.frames().filter(frame => frame !== main)];
+  const [top, ...others] = await Promise.allSettled(frames.map(frame => inTime(frame.evaluate(readFields, [MAX_FIELDS, false] as [number, boolean]), 1000)));
   if (top.status === 'rejected')
     return undefined;
   const read = [top.value, ...others.flatMap(other => other.status === 'fulfilled' ? [other.value] : [])];
@@ -96,12 +103,14 @@ async function read(page: Page | undefined): Promise<Reading | undefined> {
     page: `${top.value.born} ${url.origin}${url.pathname}`,
     fields: read.flatMap(frame => frame.fields),
     incomplete: read.some(frame => frame.cut) || others.some(other => other.status === 'rejected'),
+    frames: [top, ...others].flatMap((one, index) => one.status === 'fulfilled' ? [{ frame: frames[index], fields: one.value.fields }] : []),
   };
 }
 
 // Fields are compared in groups with the same name, where "URI 1" and "URI 2" are one group: a
 // row taken out of a list then shows as one removal, not as a change to every row after it.
-export function diffFields(before: Field[], after: Field[]): { changes: Change[], unchanged: number } {
+// `found` gets each field of `after` that differs.
+export function diffFields(before: Field[], after: Field[], found?: (field: Field, kind: Change['kind']) => void): { changes: Change[], unchanged: number } {
   const groups = new Map<string, { before: Field[], after: Field[] }>();
   for (const [side, fields] of [['before', before], ['after', after]] as const) {
     for (const field of fields) {
@@ -127,6 +136,8 @@ export function diffFields(before: Field[], after: Field[]): { changes: Change[]
     const flush = () => {
       for (let k = 0; k < Math.max(gone.length, come.length); k++) {
         const [old, now] = [gone[k], come[k]];
+        if (now)
+          found?.(now, old ? 'changed' : 'added');
         changes.push({
           field: (now ?? old).name,
           kind: old && now ? 'changed' : now ? 'added' : 'removed',
@@ -241,6 +252,29 @@ export class ChangeTracker {
       steps: [...this._steps],
       earlierSteps: this._count - this._steps.length,
     };
+  }
+
+  // Where the changed and added fields are on the page now. A removed one is nowhere.
+  async marks(page: Page | undefined): Promise<Mark[]> {
+    const now = await read(page);
+    if (!now || this._start?.page !== now.page)
+      return [];
+    const kinds = new Map<Field, Change['kind']>();
+    diffFields(this._start.fields, now.fields, (field, kind) => kinds.size < MAX_MARKS && kinds.set(field, kind));
+    const marks = await Promise.all(now.frames.filter(({ fields }) => fields.some(field => kinds.has(field))).map(async ({ frame, fields }) => {
+      const reading = await inTime(frame.evaluateHandle(readFields, [MAX_FIELDS, true] as [number, boolean]), 1000);
+      const again = await inTime(reading.evaluate(it => it.fields.map(field => field.digest)), 1000);
+      return (await Promise.all(fields.map(async (field, index) => {
+        const kind = kinds.get(field);
+        // The page may have moved on between the two readings: better no box than one in the wrong place.
+        if (!kind || again[index] !== field.digest)
+          return [];
+        const element = (await inTime(reading.evaluateHandle((it, at) => it.elements![at], index), 1000)).asElement() as ElementHandle<Element> | null;
+        const part = element && (await inTime(element.evaluateHandle(visiblePart), 1000)).asElement() as ElementHandle<Element> | null;
+        return part ? [{ element: part, tag: kind === 'added' ? 'Added' : 'Changed' }] : [];
+      }))).flat();
+    }).map(found => found.catch(() => [])));
+    return marks.flat();
   }
 
   // A window that is not drawn gives no picture. One miss ends the attempts on this page, so

@@ -1,8 +1,9 @@
 // The same question the Chrome prompt asks, as an MCP elicitation form for the client that made
 // the call. A person sitting in that client can answer there instead of switching to the browser.
 //
-// A form holds text and simple fields, so there is no picture here: the Chrome prompt stays open
-// beside it with the page and the target outlined, and whichever is answered first counts.
+// A form holds text and simple fields, so there is no picture here. For an action on a page the
+// Chrome prompt stays open beside it with the page and the target outlined, and whichever is
+// answered first counts. Whether the client may use a site at all is asked in the form only.
 // The answer comes from the client program. A client that answers forms by itself (a hook, a
 // script holding the caller token) therefore approves its own actions; `prompt_in_client: false`
 // in the policy keeps every decision in the browser.
@@ -16,85 +17,95 @@ export type ClientAnswer = { action: string, content?: Record<string, unknown> |
 // Puts a form to the user of the MCP client that made this call. Rejects when aborted.
 export type ClientPrompt = (form: ClientForm, options: { signal: AbortSignal, timeoutMs: number }) => Promise<ClientAnswer>;
 
-const WHO: Record<string, string> = { caller: 'This client', agent: 'The agent on your inference machine' };
-
-export const VERDICTS = {
-  matches: 'What happened matches the description.',
-  differs: 'What happened does not match the description.',
-  unclear: 'Not enough to compare.',
+// The question in plain words. The prompt in Chrome uses the same ones (extension/src/ui/approve.tsx).
+const ACTIONS: Record<string, string> = {
+  browser_navigate: 'Open',
+  browser_navigate_back: 'Go back to',
+  browser_snapshot: 'Read',
+  browser_take_screenshot: 'Take a picture of',
+  browser_click: 'Click on',
+  browser_type: 'Type on',
+  browser_fill_form: 'Fill in a form on',
+  browser_select_option: 'Choose an option on',
+  browser_press_key: 'Press a key on',
+  browser_file_upload: 'Upload a file to',
 };
 
-// A form is no place for a hundred lines. The Chrome prompt has them all.
-function some(lines: string[], most: number, latest = false): string[] {
-  const shown = latest ? lines.slice(-most) : lines.slice(0, most);
-  const left = lines.length - shown.length;
-  const marked = shown.map(line => latest ? line : `- ${line}`);
-  return !left ? marked : latest ? [`(${left} earlier, listed in Chrome)`, ...marked] : [...marked, `- and ${left} more, listed in Chrome`];
+const WHO: Record<string, string> = { caller: 'This client', agent: 'The agent on your inference machine' };
+
+// Claude Code shows a form's first four lines (three, and a count, when there are more) and cuts
+// each at the edge of the window, with no way to see the rest. So the message is four lines at
+// most, the decision first. The Chrome prompt has everything else.
+const LINES = 4;
+const WIDTH = 76;
+
+// One line, whatever a page or a client put in it: a line break in a value must not push the
+// rest of the message out of sight.
+const flat = (text: string) => text.replace(/[\s\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, ' ').trim();
+
+// Breaks a long line. An address has no spaces to break at, so it is split.
+function wrap(line: string): string[] {
+  const out: string[] = [];
+  let rest = line;
+  while (rest.length > WIDTH) {
+    const space = rest.lastIndexOf(' ', WIDTH);
+    const at = space > 0 ? space : WIDTH;
+    out.push(rest.slice(0, at));
+    rest = rest.slice(at).trimStart();
+  }
+  return [...out, rest];
+}
+
+// All of it, broken into lines, when that fits. Otherwise one line each; otherwise the first ones and a count.
+function fit(items: string[], room: number): string[] {
+  const broken = items.flatMap(wrap);
+  if (broken.length <= room)
+    return broken;
+  if (items.length <= room)
+    return items;
+  return [...items.slice(0, room - 1), `and ${items.length - room + 1} more. See them in Chrome before you answer.`];
+}
+
+function reviewLines(request: ApprovalRequest): string[] {
+  const { facts, trail, analysis } = request.evidence ?? {};
+  const what = facts ? `${facts.verb}${facts.label ? ` “${flat(facts.label).slice(0, 40)}”` : ''}` : 'Go ahead with this change';
+  const opinion = !analysis ? '' : 'unavailable' in analysis ? ' Second opinion: not available.' : ` Second opinion: ${{ matches: 'matches', differs: 'DOES NOT MATCH the description', unclear: 'unclear' }[analysis.verdict]}.`;
+  const question = `${what} on ${request.site}?${opinion}`;
+  const set = trail?.changes;
+  if (!set)
+    return [question, 'What changed on the page is not known. Look at Chrome before you answer.'];
+  const count = (kind: string) => set.changes.filter(change => change.kind === kind).length;
+  const totals = `${count('added')} added, ${count('changed')} changed, ${count('removed')} removed, ${set.unchanged} unchanged.${set.incomplete ? ' Some fields could not be compared: look at Chrome.' : ''}`;
+  if (set.changes.length)
+    return [question, totals, ...fit(set.changes.map(change => flat(describeChange(change))), LINES - 2)];
+  // Nothing typed or picked: say what the action sends, or what the client says it is for.
+  const about = facts?.form ? `Sends a form to ${flat(facts.form.action)}` : request.summary ? `The client says: ${flat(request.summary)}` : '';
+  return [question, totals, ...(about ? [about] : []), 'The page is in the prompt in Chrome.'];
 }
 
 export function formFor(request: ApprovalRequest): ClientForm {
   const who = WHO[request.role] ?? 'A client';
+  const siteAccess = request.kind !== 'review' && request.allowSession;
   const facts = request.evidence?.facts;
-  const lines: string[] = [];
-  if (request.kind === 'review') {
-    const what = facts ? `${facts.verb}${facts.label ? ` “${facts.label}”` : ''}` : '';
-    lines.push(facts
-      ? `localbrowser: ${who} is about to ${what} in the session “${request.sessionName}” on ${request.site}. It is held until you answer.`
-      : `localbrowser: ${who} asks you to review a change in the session “${request.sessionName}” on ${request.site} before it goes ahead.`);
-    if (request.summary)
-      lines.push('', request.summary);
-  } else {
-    lines.push(`localbrowser: ${who} wants to use ${request.tool} on ${request.site} in the session “${request.sessionName}”.`, request.url);
-  }
-  if (request.evidence?.reasons.length)
-    lines.push('', 'Why you are asked:', ...request.evidence.reasons.map(reason => `- ${reason}`));
-  if (facts && (facts.form || facts.input !== undefined)) {
-    lines.push('', 'What the gateway read from the page:');
-    if (facts.input !== undefined)
-      lines.push(`- It enters: ${facts.input || 'nothing'}`);
-    if (facts.form) {
-      lines.push(`- Sends to: ${facts.form.action} (${facts.form.method.toUpperCase()})`);
-      for (const field of facts.form.fields)
-        lines.push(`- ${field.name}: ${field.value || 'empty'}`);
-      const unlisted = facts.form.more + facts.form.hidden;
-      if (unlisted)
-        lines.push(`- and ${unlisted} field${unlisted === 1 ? '' : 's'} not listed`);
-    }
-  }
-  const { trail, analysis } = request.evidence ?? {};
-  if (trail) {
-    lines.push('', 'What changed on the page, compared by the gateway:');
-    if (!trail.changes)
-      lines.push('- Not known: no action has been taken on this page yet, or it could not be read.');
-    else {
-      lines.push(...some(trail.changes.changes.map(describeChange), 20), `- ${trail.changes.unchanged} other field${trail.changes.unchanged === 1 ? '' : 's'} unchanged`);
-      if (trail.changes.incomplete)
-        lines.push('- Some fields could not be compared.');
-    }
-    if (trail.steps.length)
-      lines.push('', 'Steps so far:', ...some(trail.steps.map(step => `${step.n}. ${step.what}${step.outcome === 'ran' ? '' : ` (${step.outcome})`}`), 12, true));
-  }
-  if (analysis) {
-    lines.push('', `Second opinion from ${analysis.model} (advice, can be wrong):`);
-    if ('unavailable' in analysis)
-      lines.push(`- Not available: ${analysis.unavailable}.`);
-    else
-      lines.push(`- ${VERDICTS[analysis.verdict]}`, ...analysis.notes.map(note => `- ${note}`));
-  }
-  if (request.evidence?.claim)
-    lines.push('', `How the client describes the target (not checked): ${request.evidence.claim}`);
-  lines.push('', request.showSession
-    ? 'The page itself, with the target outlined, is in the prompt window in Chrome. Answering here closes that prompt.'
-    : 'The same question is open in Chrome. Answering here closes that prompt.');
+  const act = facts ? `${facts.verb}${facts.label ? ` “${flat(facts.label).slice(0, 40)}”` : ''} on` : ACTIONS[request.tool] ?? `Use ${request.tool} on`;
+  const lines = request.kind === 'review' ? reviewLines(request) : [
+    `${act} ${request.site}?`,
+    `Asked by ${who.charAt(0).toLowerCase()}${who.slice(1)}, session “${flat(request.sessionName).slice(0, 40)}”.${siteAccess ? '' : ' Also open in Chrome.'}`,
+    ...(facts?.input ? fit([`Enters: ${flat(facts.input)}`], 1) : facts ? [] : fit([flat(request.url)], LINES - 2)),
+    ...(siteAccess && facts ? ['“Allow for this session” covers later steps on this site, except those your policy holds.'] : []),
+  ];
 
   const choices = request.kind === 'review' ? ['approve', 'reject']
-    : request.allowSession ? ['allow once', 'allow for this session', 'deny'] : ['allow once', 'deny'];
+    : request.allowSession ? ['allow for this session', 'allow once', 'deny'] : ['allow once', 'deny'];
+  // Site access starts on the usual answer, so it takes two presses of Enter. A held action or a
+  // sensitive page starts on none: a stray Enter must not approve it.
+  const preset = siteAccess ? { default: choices[0] } : {};
   const properties: Record<string, object> = {
-    decision: { type: 'string', title: 'Decision', enum: choices },
+    decision: { type: 'string', title: 'Decision', enum: choices, ...preset },
   };
   if (request.kind === 'review')
     properties.note = { type: 'string', title: 'Note back to the client (optional)', maxLength: 2000 };
-  return { message: lines.join('\n'), requestedSchema: { type: 'object', properties, required: ['decision'] } };
+  return { message: lines.slice(0, LINES).join('\n'), requestedSchema: { type: 'object', properties, required: ['decision'] } };
 }
 
 // Undefined: the form gave no answer (dismissed, malformed, or the client failed). The Chrome
