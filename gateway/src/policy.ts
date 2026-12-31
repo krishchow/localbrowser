@@ -11,6 +11,8 @@ import { parse } from 'yaml';
 
 import { ACTION_KINDS } from './action.ts';
 
+import type { ReviewerConfig } from './reviewer.ts';
+
 export type Role = 'caller' | 'agent';
 export type Effect = 'allow' | 'ask' | 'ask-always' | 'review' | 'deny';
 export type ToolClass = 'read' | 'navigate' | 'act' | 'code';
@@ -38,6 +40,8 @@ export type Policy = {
   prompt_in_client: boolean;
   // Take a picture after each action, for the steps in a sign-off prompt. Kept in memory only.
   step_pictures: boolean;
+  // A command that answers yes or no before a sign-off is asked for. Absent: none.
+  reviewer?: ReviewerConfig;
   rules: Rule[];
 };
 
@@ -118,6 +122,7 @@ export function validatePolicy(raw: any): Policy {
     review_timeout_seconds: raw.review_timeout_seconds ?? DEFAULT_POLICY.review_timeout_seconds,
     prompt_in_client: raw.prompt_in_client ?? DEFAULT_POLICY.prompt_in_client,
     step_pictures: raw.step_pictures ?? DEFAULT_POLICY.step_pictures,
+    reviewer: validateReviewer(raw.reviewer),
     // Leaving the rules out must not switch them off. An empty list does.
     rules: raw.rules ?? DEFAULT_POLICY.rules,
   };
@@ -143,6 +148,21 @@ export function validatePolicy(raw: any): Policy {
       throw new Error(`policy: rule ${index + 1} has the effect review, so it needs actions or targets`);
   });
   return policy;
+}
+
+function validateReviewer(raw: any): ReviewerConfig | undefined {
+  if (raw === undefined || raw === null)
+    return undefined;
+  const { command = '', timeout_seconds = 60, on_no = 'stop', ...others } = typeof raw === 'object' ? raw : { invalid: raw };
+  if (Object.keys(others).length)
+    throw new Error(`policy: reviewer takes command, timeout_seconds and on_no, not ${Object.keys(others).join(', ')}`);
+  if (typeof command !== 'string')
+    throw new Error('policy: reviewer.command must be text');
+  if (typeof timeout_seconds !== 'number' || !(timeout_seconds > 0 && timeout_seconds <= 300))
+    throw new Error('policy: reviewer.timeout_seconds must be a number up to 300');
+  if (on_no !== 'stop' && on_no !== 'ask')
+    throw new Error('policy: reviewer.on_no must be stop or ask');
+  return command.trim() ? { command: command.trim(), timeout_seconds, on_no } : undefined;
 }
 
 export function decide(policy: Policy, call: { role: Role, tool: string, readOnly: boolean, url: string, action?: { kinds: string[], label: string } }): Decision {

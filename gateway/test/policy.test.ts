@@ -59,6 +59,15 @@ test('validatePolicy rejects bad files', () => {
   assert.throws(() => validatePolicy('nope'), /mapping/);
 });
 
+test('the reviewer in the policy file is optional and checked', () => {
+  assert.equal(validatePolicy({}).reviewer, undefined);
+  assert.equal(validatePolicy({ reviewer: { command: ' ' } }).reviewer, undefined);
+  assert.deepEqual(validatePolicy({ reviewer: { command: ' node r.mjs ' } }).reviewer, { command: 'node r.mjs', timeout_seconds: 60, on_no: 'stop' });
+  assert.deepEqual(validatePolicy({ reviewer: { command: 'x', timeout_seconds: 5, on_no: 'ask' } }).reviewer, { command: 'x', timeout_seconds: 5, on_no: 'ask' });
+  for (const reviewer of ['x', { comand: 'x' }, { command: 1 }, { command: 'x', timeout_seconds: 0 }, { command: 'x', timeout_seconds: '5' }, { command: 'x', on_no: 'allow' }])
+    assert.throws(() => validatePolicy({ reviewer }), /policy: reviewer/, JSON.stringify(reviewer));
+});
+
 test('a policy file that leaves out the rules keeps the built-in ones', () => {
   assert.deepEqual(validatePolicy({ approval_timeout_seconds: 60 }).rules, DEFAULT_POLICY.rules);
   assert.deepEqual(validatePolicy({ approval_timeout_seconds: 60, rules: null }).rules, DEFAULT_POLICY.rules);

@@ -16,6 +16,7 @@ import type { ClientPrompt } from './clientPrompt.ts';
 import type { PolicyStatus } from './livePolicy.ts';
 import type { Mark } from './outline.ts';
 import type { Policy, Role } from './policy.ts';
+import type { Reviewer } from './reviewer.ts';
 import type { Session, SessionRegistry } from './sessions.ts';
 import type { Tasks } from './tasks.ts';
 
@@ -145,6 +146,8 @@ export type ToolboxOptions = {
   policyStatus?: () => PolicyStatus;
   // Absent when no analysis model is configured.
   analyst?: Analyst;
+  // Absent when no review command is configured.
+  reviewer?: Reviewer;
   // Absent when no agent host is configured: the task_* tools are then not offered.
   tasks?: Tasks;
 };
@@ -314,7 +317,11 @@ export class Toolbox {
     if (!summary)
       throw new Refused('session_review needs a summary of the change.');
     const url = session.currentPage?.url() ?? 'about:blank';
-    const { state, ...recorded } = await this._recorded(session, url, summary);
+    const { state, refused, ...recorded } = await this._recorded(session, url, summary);
+    if (refused) {
+      this._options.audit.record({ role, tool: REVIEW_TOOL.name, session: session.id, site: siteOf(url), url, args: { summary }, decision: 'reviewer said no', ok: true, ms: Date.now() - started });
+      return textResult(JSON.stringify({ decision: 'rejected', note: refused, guidance: 'The automatic reviewer said no, so the user was not asked. Do not go ahead. Fix what it names, or tell the user.' }));
+    }
     const shown = await this._evidence(session, undefined, [], undefined);
     const result = await this._ask(session, shown.marks, {
       sessionId: session.id,
@@ -398,7 +405,9 @@ export class Toolbox {
   private async _holdForReview(policy: Policy, session: Session, role: Role, tool: string, url: string, rule: number | string, inspection: Inspection, args: Record<string, unknown>, client?: ClientPrompt): Promise<Gate> {
     const { facts } = inspection;
     const matched = typeof rule === 'number' ? policy.rules[rule - 1] : undefined;
-    const { state, ...recorded } = await this._recorded(session, url, claimOf(args), facts);
+    const { state, refused, ...recorded } = await this._recorded(session, url, claimOf(args), facts);
+    if (refused)
+      return { decision: 'reviewer said no', rule, refusal: `The automatic reviewer said no to this action (${facts.verb}${facts.label ? ` “${facts.label}”` : ''}): ${refused} It was not run and the user was not asked. Fix what it names, or tell the user; do not reach the same result another way.` };
     const shown = await this._evidence(session, inspection, reasonsFor(facts, matched), claimOf(args));
     const result = await this._ask(session, shown.marks, {
       sessionId: session.id,
@@ -437,10 +446,17 @@ export class Toolbox {
 
   // What the gateway saw happen, and a second opinion on it when a model is configured. This
   // comes before the window is brought forward, because the model can take a while.
-  private async _recorded(session: Session, url: string, claim: string | undefined, facts?: ActionFacts): Promise<Pick<Evidence, 'trail' | 'analysis'> & { state?: string }> {
+  private async _recorded(session: Session, url: string, claim: string | undefined, facts?: ActionFacts): Promise<Pick<Evidence, 'trail' | 'analysis' | 'reviewer'> & { state?: string, refused?: string }> {
     const { state, ...trail } = await this._tracker(session).trail(session.currentPage);
-    const analysis = await this._options.analyst?.({ claim, facts, changes: trail.changes, steps: trail.steps, url });
-    return { state, trail, analysis };
+    const input = { claim, facts, changes: trail.changes, steps: trail.steps, url };
+    const verdict = await this._options.reviewer?.({ ...input, task: session.name, openedAt: session.createdAt });
+    if (verdict && 'verdict' in verdict && verdict.verdict === 'no' && this._options.policy.reviewer?.on_no !== 'ask')
+      return { state, trail, refused: verdict.reason };
+    // What it said is shown where the second opinion goes, and the person decides.
+    const analysis: Evidence['analysis'] = !verdict ? await this._options.analyst?.(input)
+      : 'unavailable' in verdict ? { model: 'your review command', unavailable: verdict.unavailable }
+        : { model: 'your review command', verdict: verdict.verdict === 'yes' ? 'matches' : 'differs', notes: [verdict.reason] };
+    return { state, trail, analysis, reviewer: verdict };
   }
 
   // A minimized window is not drawn, so it comes forward before the picture is taken. The prompt

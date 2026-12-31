@@ -1,0 +1,51 @@
+{
+  "version": 1,
+  "verdicts": [
+    { "name": "yes", "stdout": "{\"verdict\": \"yes\", \"reason\": \"as described\"}", "exit": 0, "verdict": "yes", "reason": "as described" },
+    { "name": "no", "stdout": "{\"verdict\": \"no\", \"reason\": \"it deletes the model\"}", "exit": 0, "verdict": "no", "reason": "it deletes the model" },
+    { "name": "text around the object", "stdout": "Sure!\n```json\n{\"verdict\": \"yes\", \"reason\": \"ok\"}\n```\n", "exit": 0, "verdict": "yes", "reason": "ok" },
+    { "name": "a reason on several lines becomes one", "stdout": "{\"verdict\": \"no\", \"reason\": \"  one\\n\\n two\\u2028three\\u001b[31m \"}", "exit": 0, "verdict": "no", "reason": "one two three [31m" },
+    { "name": "a long reason is cut", "stdout": "{\"verdict\": \"no\", \"reason\": \"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}", "exit": 0, "verdict": "no", "reason_length": 300 },
+    { "name": "no reason", "stdout": "{\"verdict\": \"yes\"}", "exit": 0, "verdict": "yes", "reason": "no reason given" },
+    { "name": "another word", "stdout": "{\"verdict\": \"approve\"}", "exit": 0, "verdict": null },
+    { "name": "not text", "stdout": "{\"verdict\": true}", "exit": 0, "verdict": null },
+    { "name": "capitals", "stdout": "{\"verdict\": \"YES\"}", "exit": 0, "verdict": null },
+    { "name": "no object", "stdout": "yes", "exit": 0, "verdict": null },
+    { "name": "nothing", "stdout": "", "exit": 0, "verdict": null },
+    { "name": "two objects", "stdout": "{\"verdict\": \"yes\"} {\"verdict\": \"no\"}", "exit": 0, "verdict": null },
+    { "name": "a yes from a command that failed", "stdout": "{\"verdict\": \"yes\"}", "exit": 1, "verdict": null }
+  ],
+  "flow": [
+    { "name": "no reviewer, approved", "reviewer": "none", "answer": { "action": "accept", "content": { "decision": "approve" } }, "asked": true, "acts": true, "decision": { "answer": "approve", "by": "person" } },
+    { "name": "no reviewer, rejected", "reviewer": "none", "answer": { "action": "accept", "content": { "decision": "reject" } }, "asked": true, "acts": false, "decision": { "answer": "reject", "by": "person" } },
+    { "name": "declined", "reviewer": "none", "answer": { "action": "decline" }, "asked": true, "acts": false, "decision": { "answer": "reject", "by": "person" } },
+    { "name": "dismissed", "reviewer": "none", "answer": { "action": "cancel" }, "asked": true, "acts": false, "decision": { "answer": "none", "by": "nobody" } },
+    { "name": "timed out", "reviewer": "none", "answer": "timeout", "asked": true, "acts": false, "decision": { "answer": "none", "by": "nobody" } },
+    { "name": "the client failed", "reviewer": "none", "answer": "error", "asked": true, "acts": false, "decision": { "answer": "none", "by": "nobody" } },
+    { "name": "accepted without a decision", "reviewer": "none", "answer": { "action": "accept", "content": {} }, "asked": true, "acts": false, "decision": { "answer": "none", "by": "nobody" } },
+    { "name": "accepted with something else", "reviewer": "none", "answer": { "action": "accept", "content": { "approve": true, "decision": true } }, "asked": true, "acts": false, "decision": { "answer": "none", "by": "nobody" } },
+    { "name": "reviewer yes, approved", "reviewer": "yes", "answer": { "action": "accept", "content": { "decision": "approve" } }, "asked": true, "acts": true, "decision": { "answer": "approve", "by": "person" } },
+    { "name": "reviewer yes, rejected", "reviewer": "yes", "answer": { "action": "accept", "content": { "decision": "reject" } }, "asked": true, "acts": false, "decision": { "answer": "reject", "by": "person" } },
+    { "name": "reviewer yes, timed out", "reviewer": "yes", "answer": "timeout", "asked": true, "acts": false, "decision": { "answer": "none", "by": "nobody" } },
+    { "name": "reviewer no", "reviewer": "no", "answer": { "action": "accept", "content": { "decision": "approve" } }, "asked": false, "acts": false, "decision": { "answer": "reject", "by": "reviewer" } },
+    { "name": "reviewer no, set to ask, approved", "reviewer": "no", "on_no": "ask", "answer": { "action": "accept", "content": { "decision": "approve" } }, "asked": true, "acts": true, "decision": { "answer": "approve", "by": "person" } },
+    { "name": "reviewer no, set to ask, timed out", "reviewer": "no", "on_no": "ask", "answer": "timeout", "asked": true, "acts": false, "decision": { "answer": "none", "by": "nobody" } },
+    { "name": "reviewer fails, approved", "reviewer": "fails", "answer": { "action": "accept", "content": { "decision": "approve" } }, "asked": true, "acts": true, "decision": { "answer": "approve", "by": "person" } },
+    { "name": "reviewer fails, timed out", "reviewer": "fails", "answer": "timeout", "asked": true, "acts": false, "decision": { "answer": "none", "by": "nobody" } }
+  ],
+  "reviewers": {
+    "yes": "printf '%s' '{\"verdict\": \"yes\", \"reason\": \"as described\"}'",
+    "no": "printf '%s' '{\"verdict\": \"no\", \"reason\": \"not as described\"}'",
+    "fails": "exit 3"
+  },
+  "form": {
+    "max_lines": 4,
+    "choices": ["approve", "reject"],
+    "first_line": { "none": "^((?!Reviewer).)*$", "yes": "Reviewer: yes\\.", "no": "Reviewer: NO\\.", "fails": "Reviewer: no verdict \\(.*exited with 3\\)\\." }
+  },
+  "envelope": {
+    "keys": ["flow", "goal", "request", "session", "task", "version"],
+    "session_keys": ["actions", "open_minutes"],
+    "action_keys": ["outcome", "what"]
+  }
+}

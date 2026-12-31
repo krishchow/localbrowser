@@ -7,6 +7,7 @@
 
 import type { ElementHandle, Locator, Page } from 'playwright';
 import type { Analysis } from './analysis.ts';
+import type { Verdict } from './reviewer.ts';
 import type { Trail } from './changes.ts';
 import type { Rule } from './policy.ts';
 
@@ -60,6 +61,8 @@ export type Evidence = {
   trail?: Trail;
   // Another model's reading of the above: advice, not a fact.
   analysis?: Analysis;
+  // What the review command answered. A no gets here only with on_no: ask.
+  reviewer?: Verdict;
 };
 
 type Probe = {

@@ -22,6 +22,8 @@ test('config refuses weak or shared secrets', () => {
   assert.throws(() => loadConfig({ ...good, CALLER_TOKEN: 'short' }), /CALLER_TOKEN/);
   assert.throws(() => loadConfig({ ...good, AGENT_TOKEN: tokens.caller }), /must differ/);
   assert.throws(() => loadConfig({ ...good, EXTENSION_ID: 'nope' }), /EXTENSION_ID/);
+  assert.throws(() => loadConfig({ ...good, REVIEW_KEY: 'op-cli://Team/item/key' }), error => /still a reference/.test(String(error)) && !/Team/.test(String(error)));
+  assert.equal(loadConfig({ ...good, REVIEW_KEY: 'a-key' }).mcpPort, 8787);
 });
 
 test('audit keeps typed text out of the log', () => {

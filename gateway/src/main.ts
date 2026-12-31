@@ -5,6 +5,7 @@ import { ExtensionBridge } from './bridge/extension.ts';
 import { loadConfig } from './config.ts';
 import { OpenCode } from './dispatch/opencode.ts';
 import { LivePolicy } from './livePolicy.ts';
+import { makeReviewer } from './reviewer.ts';
 import { createMcpHttpServer } from './server.ts';
 import { SessionRegistry } from './sessions.ts';
 import { Tasks } from './tasks.ts';
@@ -33,7 +34,9 @@ const toolbox = new Toolbox({
   get policy() { return live.current; },
   policyStatus: () => live.status,
   analyst: config.analysis && makeAnalyst(config.analysis),
+  get reviewer() { return live.current.reviewer && makeReviewer(live.current.reviewer); },
 });
+log(live.current.reviewer ? `reviewer: on, a no means ${live.current.reviewer.on_no}` : 'reviewer: off (none in the policy file)');
 log(config.analysis ? `analysis: ${config.analysis.model} at ${config.analysis.url}` : 'analysis: off (ANALYSIS_URL is empty)');
 
 const http = createMcpHttpServer({ port: config.mcpPort, tokens: { caller: config.callerToken, agent: config.agentToken }, toolbox, log,

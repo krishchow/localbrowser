@@ -24,6 +24,7 @@ caller (you, your assistants)                  agent host (optional)
 | Prompts in the caller's own client (MCP elicitation) | Built. Covered by `gateway/test/prompt.test.ts` and the end-to-end test with a scripted client. Unproven with a real client. |
 | Change report, steps and pictures in sign-offs, `session_check`, policy read again on change | Built. Covered by `gateway/test/changes.test.ts` against a stand-in admin console, and the end-to-end test. Unproven on a real console. |
 | Second opinion from a model | Built, off by default. Tested with a stand-in model server. |
+| Reviewer command | Built, off by default. Covered by `gateway/test/changes.test.ts` with the shared cases in `approval/cases.json`. `scripts/review.mjs` is tested with a stand-in model server. |
 | Exposure over Tailscale | Documented in the README. |
 | Agent tier: dispatcher, `task_*`, example agent host | Dispatcher written and unit-tested (`gateway/test/tasks.test.ts`). No task has been run end to end. |
 | A browser on another machine as a session | Planned. Sessions are host-Chrome only for now. |

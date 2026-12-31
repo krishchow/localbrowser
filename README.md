@@ -95,6 +95,8 @@ claude mcp add --transport http localbrowser http://127.0.0.1:8787/mcp \
 - **A second opinion**, off by default: name a model server in `.env` (`ANALYSIS_URL`,
   `ANALYSIS_MODEL`) and a model compares the client's description with the gateway's record. Its
   notes are advice in the prompt. It cannot approve or hold anything, and a failure is shown.
+- **A reviewer**, off by default: a command of yours that is asked before you are, and can stop a held
+  action. See [Reviewer](#reviewer).
 - **Prompts** appear in a small Chrome window, with a system notification in case you are in
   another app. No answer within the timeout is a denial.
 - **Prompts in your own client**: when the caller is a client that shows MCP elicitation forms
@@ -174,10 +176,66 @@ docker compose -p localbrowser-e2e down -v
 - **The default label pattern is a guess** and will sometimes ask when nothing is being committed.
   Tune it in `policy.yaml`.
 
+## Reviewer
+
+The reviewer is a shell command that answers yes or no before you are asked about a held action or a
+`session_review`. Set it in `policy.yaml`:
+
+```yaml
+reviewer:
+  command: REVIEW_URL=http://host.docker.internal:8080/v1 node scripts/review.mjs
+  timeout_seconds: 60
+  on_no: ask        # or stop, the default
+```
+
+- **A yes never approves.** It goes on to you, and the prompt says what the reviewer answered.
+- **A no** stops the action without asking you (`stop`), or is shown with its reason and you decide (`ask`).
+- **Anything else**, such as a failure or a timeout, counts as no verdict. You decide, and the prompt says why.
+
+`scripts/review.mjs` (in `gateway/`) asks a model on any server with an OpenAI-style `/chat/completions`;
+`REVIEW_MODEL` names the model. How often it is right depends on the model and has not been measured here,
+so start with `on_no: ask`. Any other command works too. It reads one JSON object on stdin and prints one
+on stdout:
+
+```json
+{"verdict": "yes", "reason": "one line"}
+```
+
+| Input field | What it holds |
+|---|---|
+| `task` | The session's name |
+| `goal` | How the client describes the action |
+| `session.open_minutes` | Minutes since `session_open` |
+| `session.actions` | The steps taken since the last sign-off, without their values |
+| `request` | The page, the button, what is typed or uploaded, and the changed fields |
+
+`task` and `goal` are the client's own words and may be wrong. Page text is in the input, so a prompt you
+write should treat all of it as data. The full rules are in [approval/](approval/README.md).
+
+The command runs inside the gateway's container, which has Node and no curl. It sees only `PATH`, `HOME`,
+`USER`, `LANG`, `TMPDIR` and names starting with `REVIEW_`. Put a key in `.env` as `REVIEW_KEY`, not in the
+policy file. When a reviewer is set, the second opinion (`ANALYSIS_URL`) is not asked.
+
+**A key from 1Password.** `REVIEW_KEY` can be a reference that
+[demurely](https://github.com/krishchow/demurely) 0.3.0 or later looks up on your machine when the gateway
+starts:
+
+```sh
+REVIEW_KEY=op-cli://vault/item/field      # in .env
+demurely --op-cli run -- docker compose up -d
+```
+
+1Password asks once per start. The container gets the key, never access to 1Password, and keeps it through
+restarts. Use the same command whenever you recreate the container or change the key, and run
+`scripts/extension.sh` the same way, because it starts the gateway too. Started without demurely, the
+gateway stops and its log says why. Docker keeps the key in the container's settings, where anyone who can run `docker` on your
+machine can read it.
+
 ## Layout
 
 ```
 compose.yaml  .env.example  policy.example.yaml  scripts/
+approval/           the rules a sign-off follows, and their test cases
 gateway/            the MCP endpoint, sessions, policy, sign-off, prompts, audit, extension bridge
 extension/          fork of the Playwright Extension (see extension/README.md)
 skills/             how an agent should use the browser tools; agentdist.json installs it

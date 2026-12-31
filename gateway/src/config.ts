@@ -27,6 +27,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       throw new Error(`${name} must be set to at least 32 characters. Run scripts/init-env.sh to make a .env with fresh values.`);
     return value;
   };
+  if (/^[a-z][a-z0-9+-]*:\/\//i.test(env.REVIEW_KEY?.trim() ?? ''))
+    throw new Error('REVIEW_KEY is still a reference, not a key. Start the gateway through the tool that looks it up: see Reviewer in README.md.');
   const config: Config = {
     mcpPort: Number(env.MCP_PORT ?? 8787),
     bridgePort: Number(env.BRIDGE_PORT ?? 8788),

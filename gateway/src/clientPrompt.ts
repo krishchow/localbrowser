@@ -67,9 +67,10 @@ function fit(items: string[], room: number): string[] {
 }
 
 function reviewLines(request: ApprovalRequest): string[] {
-  const { facts, trail, analysis } = request.evidence ?? {};
+  const { facts, trail, analysis, reviewer } = request.evidence ?? {};
   const what = facts ? `${facts.verb}${facts.label ? ` “${flat(facts.label).slice(0, 40)}”` : ''}` : 'Go ahead with this change';
-  const opinion = !analysis ? '' : 'unavailable' in analysis ? ' Second opinion: not available.' : ` Second opinion: ${{ matches: 'matches', differs: 'DOES NOT MATCH the description', unclear: 'unclear' }[analysis.verdict]}.`;
+  const opinion = reviewer ? ('unavailable' in reviewer ? ` Reviewer: no verdict (${reviewer.unavailable}).` : reviewer.verdict === 'yes' ? ' Reviewer: yes.' : ` Reviewer: NO. ${reviewer.reason}`)
+    : !analysis ? '' : 'unavailable' in analysis ? ' Second opinion: not available.' : ` Second opinion: ${{ matches: 'matches', differs: 'DOES NOT MATCH the description', unclear: 'unclear' }[analysis.verdict]}.`;
   const question = `${what} on ${request.site}?${opinion}`;
   const set = trail?.changes;
   if (!set)
