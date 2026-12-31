@@ -1,0 +1,21 @@
+{
+  "$schema": "https://unpkg.com/agentdist/schema/agentdist.schema.json",
+  "engine": "v1",
+  "name": "localbrowser",
+  "version": "0.1.0",
+  "description": "Browser sessions in your own signed-in Chrome, through the localbrowser gateway on this machine, with your sign-off on what they touch.",
+  "skills": "./skills",
+  "mcpServers": {
+    "localbrowser": {
+      "transport": "http",
+      "url": "http://127.0.0.1:8787/mcp",
+      "headers": { "Authorization": "Bearer {{env:LOCALBROWSER_TOKEN}}" }
+    }
+  },
+  "environment": {
+    "LOCALBROWSER_TOKEN": {
+      "description": "The gateway's CALLER_TOKEN, from the .env file in the localbrowser checkout.",
+      "required": true
+    }
+  }
+}

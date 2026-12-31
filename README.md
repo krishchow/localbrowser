@@ -32,7 +32,21 @@ unpacked** dialog; the panel needs the Xcode command-line tools for `swiftc`.) R
 script after pulling changes: it rebuilds and tells the browser to load the new build.
 `curl -s localhost:8787/healthz` shows whether the extension is connected and which build.
 
-Connect a client. For Claude Code on the same machine:
+Connect your agents. The server and a short skill for using it are described once, in
+`agentdist.json`, and [agentdist](https://github.com/krishchow/agentdist) writes them into Claude Code,
+Codex, Cursor and others:
+
+```sh
+scripts/connect.sh                                 # asks which agents
+scripts/connect.sh --harness claude,codex --user   # or say so; --dry-run shows the changes
+```
+
+The settings it writes name an environment variable, `LOCALBROWSER_TOKEN`, and never hold the token.
+The script prints the line for your shell profile that sets it from `.env`. An agent started from
+the Dock does not read a shell profile, so start it from a terminal. If you connected Claude Code
+before with `claude mcp add`, remove that entry first: `claude mcp remove --scope user localbrowser`.
+
+To add only the server to Claude Code, by hand and with the token in its settings:
 
 ```sh
 claude mcp add --transport http localbrowser http://127.0.0.1:8787/mcp \
@@ -166,6 +180,7 @@ docker compose -p localbrowser-e2e down -v
 compose.yaml  .env.example  policy.example.yaml  scripts/
 gateway/            the MCP endpoint, sessions, policy, sign-off, prompts, audit, extension bridge
 extension/          fork of the Playwright Extension (see extension/README.md)
+skills/             how an agent should use the browser tools; agentdist.json installs it
 examples/opencode/  an agent host for the task tier, with your own model server
 tools/review/       a terminal screen for reading and approving a privileged step
 docs/               architecture
