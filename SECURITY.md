@@ -54,6 +54,10 @@ to make automated traffic look human.
   steer it. When it is on, the page's address, and the changed and submitted field values, go to the
   model server you named; passwords, card numbers and one-time codes, as far as they can be
   recognized, do not. It is off unless you set it up.
+- **A reviewer can be wrong or misled too**, and it is sent the same kind of data: the page's address, what
+  the client said, and typed and changed values, except passwords, card numbers and one-time codes as far as
+  they can be recognized. Where that goes depends on the command you set. Its yes never approves anything,
+  but with `on_no: stop` its no keeps an action from you. It is off unless you set it up.
 - **Pictures of the pages an agent works on are held in the gateway's memory** until the session ends
   or the change is signed off. They are not written to disk. `step_pictures: false` turns off those
   taken after each action.

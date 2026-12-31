@@ -37,6 +37,14 @@ review_timeout_seconds: 600
 prompt_in_client: true
 # A picture after each action, shown with the steps in a sign-off prompt. Kept in memory only.
 step_pictures: true
+# A command that is asked before you are, for held actions and session_review. It gets the request
+# as JSON on stdin and prints {"verdict": "yes" or "no", "reason": "..."}: see approval/README.md.
+# It runs with sh in the gateway's container and sees only names starting with REVIEW_ from .env,
+# so a key goes there and not here. scripts/review.mjs asks any OpenAI-compatible server.
+# reviewer:
+#   command: REVIEW_URL=http://host.docker.internal:8080/v1 node scripts/review.mjs
+#   timeout_seconds: 60
+#   on_no: ask      # ask: the prompt shows the no and you decide. stop (default): you are not asked
 
 rules:
   # Script in a signed-in page can do anything the page can. Needs ENABLE_CODE_TOOLS=true as well.
