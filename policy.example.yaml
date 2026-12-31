@@ -1,4 +1,5 @@
-# Copy to policy.yaml. An empty or missing policy.yaml means these same defaults. The gateway reads
+# Copy to policy.yaml. An empty or missing policy.yaml means these same defaults, and so does any
+# setting you leave out, rules included. Your own `rules` replace all of these. The gateway reads
 # the file again when it changes; a change with a mistake in it is not applied, and session_check
 # and the gateway's log say so.
 #

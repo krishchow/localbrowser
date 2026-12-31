@@ -58,3 +58,9 @@ test('validatePolicy rejects bad files', () => {
   assert.throws(() => validatePolicy({ rules: [{ urls: ['('], effect: 'deny' }] }));
   assert.throws(() => validatePolicy('nope'), /mapping/);
 });
+
+test('a policy file that leaves out the rules keeps the built-in ones', () => {
+  assert.deepEqual(validatePolicy({ approval_timeout_seconds: 60 }).rules, DEFAULT_POLICY.rules);
+  assert.deepEqual(validatePolicy({ approval_timeout_seconds: 60, rules: null }).rules, DEFAULT_POLICY.rules);
+  assert.deepEqual(validatePolicy({ rules: [] }).rules, []);
+});
