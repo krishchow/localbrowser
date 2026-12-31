@@ -18,7 +18,9 @@ export type Evidence = {
   reasons: string[];
   // The client's own description of the element: unverified.
   claim?: string;
-  screenshot?: Picture & { box?: { x: number, y: number, width: number, height: number } };
+  screenshot?: Picture & { box?: Box };
+  // The changed and added fields that fit in one picture, out of how many.
+  closeUp?: Picture & { boxes: Box[], of: number };
   // Recorded by the gateway: the page against the page before the first action. See gateway/src/changes.ts.
   trail?: {
     changes?: { changes: Change[], unchanged: number, incomplete: boolean };
@@ -30,6 +32,7 @@ export type Evidence = {
   analysis?: { model: string, verdict?: 'matches' | 'differs' | 'unclear', notes?: string[], unavailable?: string };
 };
 
+export type Box = { x: number, y: number, width: number, height: number };
 export type Picture = { data: string, width: number, height: number };
 export type Change = { field: string, kind: 'changed' | 'added' | 'removed', before?: string, after?: string };
 

@@ -10,7 +10,7 @@
  * next to the manifest. The two sides prove that they have the secret before any request.
  */
 
-import type { ApprovalPrompter, Change, Evidence, Picture } from './approvalPrompter';
+import type { ApprovalPrompter, Box, Change, Evidence, Picture } from './approvalPrompter';
 import type { ConnectionBroker } from './connectionBroker';
 import type { SessionOptions } from './types';
 
@@ -268,6 +268,10 @@ function analysisOf(raw: any): Evidence['analysis'] {
     : { model, unavailable: text(raw.unavailable, 300) || 'no usable answer' };
 }
 
+function boxOf(raw: any): Box | undefined {
+  return raw && [raw.x, raw.y, raw.width, raw.height].every(value => Number.isFinite(value)) ? { x: raw.x, y: raw.y, width: raw.width, height: raw.height } : undefined;
+}
+
 // The gateway is the only sender and it is paired by secret; this only keeps a malformed or
 // oversized message from breaking the prompt.
 function evidenceOf(raw: any): Evidence | undefined {
@@ -286,17 +290,16 @@ function evidenceOf(raw: any): Evidence | undefined {
     } : undefined,
     input: raw.facts.input === undefined ? undefined : text(raw.facts.input, 400),
   } : undefined;
-  const box = raw.screenshot?.box;
   const picture = pictureOf(raw.screenshot);
-  const screenshot = picture && {
-    ...picture,
-    box: box && [box.x, box.y, box.width, box.height].every(value => Number.isFinite(value)) ? { x: Number(box.x), y: Number(box.y), width: Number(box.width), height: Number(box.height) } : undefined,
-  };
+  const screenshot = picture && { ...picture, box: boxOf(raw.screenshot.box) };
+  const near = pictureOf(raw.closeUp);
+  const boxes = near ? list(raw.closeUp.boxes).slice(0, 20).map(boxOf).filter(box => box !== undefined) : [];
   return {
     facts,
     reasons: (Array.isArray(raw.reasons) ? raw.reasons : []).slice(0, 10).map((reason: unknown) => text(reason, 300)),
     claim: raw.claim === undefined ? undefined : text(raw.claim, 1100),
     screenshot,
+    closeUp: near && boxes.length ? { ...near, boxes, of: Number(raw.closeUp.of) || boxes.length } : undefined,
     trail: trailOf(raw.trail),
     analysis: analysisOf(raw.analysis),
   };

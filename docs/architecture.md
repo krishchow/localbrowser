@@ -36,7 +36,8 @@ caller (you, your assistants)                  agent host (optional)
   host for privileged tools that the offloaded agent calls back into, gated by the user. Browser sessions are the
   first such tool; the policy and prompt machinery is meant to front others later.
 - **A caller's client can also show the prompt** (MCP elicitation, `gateway/src/clientPrompt.ts`): the
-  first answer from a person, in Chrome or in that client, counts. This needs MCP sessions, so the
+  client alone asks about access to a site; for an action on a page both ask, and the first answer
+  counts. This needs MCP sessions, so the
   endpoint keeps one per client that initializes. It trusts the caller's client to put the question
   to a person; `prompt_in_client: false` turns it off.
 - **Approvals are decided at the browser**, never by the agent, and by a caller only through a form its user answers. OpenCode gets no

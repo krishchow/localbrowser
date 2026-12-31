@@ -124,6 +124,15 @@ test('a list is compared by its values, not by row numbers', () => {
   assert.deepEqual(diffFields([], []), { changes: [], unchanged: 0 });
 });
 
+test('one address added to, or edited in, a list of 120 is the whole report', () => {
+  const list = (values: string[]): Field[] => values.map((value, index) => ({ name: `URIs ${index + 1}`, type: 'text', value, digest: value }));
+  const before = Array.from({ length: 120 }, (_, index) => `https://auth.app${index}.example/cb`);
+  assert.deepEqual(diffFields(list(before), list([...before, NEW])), { changes: [{ field: 'URIs 121', kind: 'added', after: NEW }], unchanged: 120 });
+  assert.deepEqual(diffFields(list(before), list(before.with(41, 'https://evil.example/cb'))), {
+    changes: [{ field: 'URIs 42', kind: 'changed', before: before[41], after: 'https://evil.example/cb' }], unchanged: 119,
+  });
+});
+
 test('Save on a console is held with the exact change, the steps and pictures; then it runs', async t => {
   if (skip)
     return t.skip(skip);
@@ -173,9 +182,7 @@ test('an edit the client does not mention is in the report', async t => {
 
   // The same facts reach a client that shows forms.
   const form = formFor(made.asked[0]).message;
-  assert.match(form, /- Changed URIs 2: https:\/\/auth\.two\.example\/cb → https:\/\/evil\.example\/cb/);
-  assert.match(form, new RegExp(`- Added URIs 4: ${NEW}\n- 3 other fields unchanged`));
-  assert.match(form, /3\. Type “URIs 4”/);
+  assert.equal(form.split('\n').slice(1).join('\n'), '1 added, 2 changed, 0 removed, 3 unchanged.\nChanged Client secret: not shown (12 characters) → not shown (12 characters)\nand 2 more. See them in Chrome before you answer.');
 
   // The rejected attempt stays in the trail of the next one.
   await made.save();
@@ -203,6 +210,114 @@ test('no answer, or a page that changes under the prompt, saves nothing', async 
     return yes();
   })).call('session_review', { summary: 'Add one URI' })));
   assert.equal(reviewed.decision, 'void');
+});
+
+// How many pixels of the live page are the red of the boxes, in an area. Read from a picture,
+// because the boxes are closed to script.
+async function red(area: { x: number, y: number, width: number, height: number }): Promise<number> {
+  const png = (await page().screenshot({ scale: 'css' })).toString('base64');
+  const reader = await browser!.newPage();
+  try {
+    return await reader.evaluate(async ({ png, area }) => {
+      const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${png}`)).blob());
+      const canvas = new OffscreenCanvas(image.width, image.height).getContext('2d')!;
+      canvas.drawImage(image, 0, 0);
+      const { data } = canvas.getImageData(area.x - 10, area.y - 10, area.width + 20, area.height + 20);
+      let count = 0;
+      for (let i = 0; i < data.length; i += 4)
+        count += data[i] === 229 && data[i + 1] === 0 && data[i + 2] === 31 ? 1 : 0;
+      return count;
+    }, { png, area });
+  } finally {
+    await reader.close();
+  }
+}
+const drawn = async () => await page().evaluate(() => document.querySelectorAll('[data-localbrowser-outline]').length);
+
+test('while the question is open the changed row and the button are in red boxes on the page', async t => {
+  if (skip)
+    return t.skip(skip);
+  const seen: Record<string, unknown> = {};
+  const made = await start(async () => {
+    const boxOf = async (selector: string) => (await page().locator(selector).boundingBox())!;
+    const [added, other, save] = [await boxOf('#uris div:nth-child(4) input'), await boxOf('#uris div:nth-child(1) input'), await boxOf('#save')];
+    seen.added = await red(added) > 300;
+    seen.save = await red(save) > 300;
+    seen.other = await red(other);
+    // The boxes take no clicks.
+    seen.hit = await page().evaluate(({ x, y }) => document.elementFromPoint(x, y)?.id, { x: save.x + 5, y: save.y + 5 });
+    // They follow the element.
+    await page().evaluate(() => { document.body.style.paddingTop = '120px'; });
+    await page().waitForTimeout(100);
+    seen.moved = await red(await boxOf('#save')) > 300;
+    return yes();
+  });
+  await made.addUri();
+  assert.equal(await drawn(), 0, 'something was drawn before the question');
+  const result = await made.save();
+  assert.ok(!result.isError, `the boxes made the page count as changed: ${text(result)}`);
+  assert.deepEqual(seen, { added: true, save: true, other: 0, hit: 'save', moved: true });
+  assert.equal(await drawn(), 0, 'the boxes stayed on the page');
+  const { closeUp, screenshot } = made.asked[0].evidence!;
+  assert.equal(closeUp!.of, 1);
+  assert.equal(closeUp!.boxes.length, 1);
+  assert.ok(screenshot!.box, 'the button is not outlined in the whole picture');
+
+  // They go away after a rejection and after a failure too.
+  for (const answer of [no, () => { throw new Error('prompt failed'); }]) {
+    const again = await start(async () => {
+      assert.equal(await drawn(), 1);
+      return answer();
+    });
+    await again.addUri();
+    await again.save().catch(() => {});
+    assert.equal(await drawn(), 0);
+  }
+});
+
+test('a changed row far from the button, or in a frame, gets its close-up; a removed one has none', async t => {
+  if (skip)
+    return t.skip(skip);
+  let visible = false;
+  let made = await start(async () => {
+    visible = await page().locator('#uris input').nth(1).evaluate(el => { const { top, bottom } = el.getBoundingClientRect(); return top >= 0 && bottom <= innerHeight; });
+    return no();
+  });
+  await page().evaluate(() => { for (let i = 0; i < 116; i++) document.getElementById('add')!.click(); });
+  await made.call('browser_type', { target: await made.ref(/textbox "URIs 2" \[ref=(\w+)\]/), text: 'https://evil.example/cb' });
+  await made.save();
+  assert.ok(visible, 'the page was not left at the changed row');
+  let { closeUp, screenshot } = made.asked[0].evidence!;
+  assert.equal(closeUp!.boxes.length, 1);
+  assert.notEqual(closeUp!.data, screenshot!.data);
+  assert.ok(closeUp!.boxes[0].y >= 0 && closeUp!.boxes[0].y < closeUp!.height);
+
+  let inFrame = 0;
+  made = await start(async () => {
+    inFrame = await red((await page().frameLocator('iframe').locator('input').boundingBox())!);
+    return no();
+  });
+  await page().evaluate(() => {
+    const frame = document.createElement('iframe');
+    frame.srcdoc = '<input aria-label="Inside" value="a" style="margin: 30px">';
+    document.body.append(frame);
+    return new Promise(done => { frame.onload = done; });
+  });
+  await made.call('browser_click', { target: await made.ref(/textbox "Name" \[ref=(\w+)\]/) });
+  await page().frameLocator('iframe').locator('input').fill('b');
+  await made.save();
+  assert.deepEqual(made.asked[0].evidence!.trail!.changes!.changes, [{ field: 'Inside', kind: 'changed', before: 'a', after: 'b' }]);
+  assert.ok(inFrame > 300, 'the field in the frame has no box');
+  closeUp = made.asked[0].evidence!.closeUp;
+  const expected = (await page().frameLocator('iframe').locator('input').boundingBox())!;
+  assert.ok(Math.abs(closeUp!.boxes[0].x - expected.x) < 2 && Math.abs(closeUp!.boxes[0].y - expected.y) < 2, 'the box is not where the field is');
+
+  made = await start(no);
+  await made.call('browser_click', { target: await made.ref(/textbox "Name" \[ref=(\w+)\]/) });
+  await page().evaluate(() => document.querySelector('#uris div')!.remove());
+  await made.save();
+  assert.equal(made.asked[0].evidence!.trail!.changes!.changes[0].kind, 'removed');
+  assert.equal(made.asked[0].evidence!.closeUp, undefined);
 });
 
 test('session_check says what a click would meet, and clicks nothing', async t => {
@@ -257,7 +372,7 @@ test('a second opinion is shown and decides nothing', async t => {
   assert.ok((await made.save()).isError);
   assert.deepEqual(saved, []);
   assert.equal(inputs[0].claim, `Save: add ${NEW}, remove nothing`);
-  assert.match(formFor(made.asked[0]).message, /Second opinion from m \(advice, can be wrong\):\n- What happened matches the description\.\n- a note/);
+  assert.match(formFor(made.asked[0]).message, /^Click “Save” on .*\? Second opinion: matches\.\n/);
   // It objects; the user approves.
   made = await start(yes, { analyst: says('differs') });
   await made.addUri();

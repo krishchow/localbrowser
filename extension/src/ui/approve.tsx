@@ -4,10 +4,9 @@
  * The approval prompt: one tool call that the policy of the gateway does not allow by itself.
  */
 
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createRoot } from 'react-dom/client';
-import { Button, PageHeader } from './tabItem';
-import * as icons from './icons';
+import { Button } from './tabItem';
 
 import type { ApprovalDetails, Change, Evidence, Picture } from '../approvalPrompter';
 import type { PageMessage } from '../types';
@@ -40,6 +39,32 @@ const VERDICTS = {
   matches: 'What happened matches the description.',
   differs: 'What happened does not match the description.',
   unclear: 'Not enough to compare.',
+};
+
+// The part of the page with the changed fields, never larger than life.
+const CloseUpView: React.FC<{ closeUp: NonNullable<Evidence['closeUp']> }> = ({ closeUp: { data, width, height, boxes, of } }) => {
+  const around = 36;
+  const top = Math.max(0, Math.min(...boxes.map(box => box.y)) - around);
+  const bottom = Math.min(height, Math.max(...boxes.map(box => box.y + box.height)) + around);
+  const right = Math.min(width, Math.max(...boxes.map(box => box.x + box.width), 0) + around);
+  const left = Math.max(0, Math.min(...boxes.map(box => box.x)) - around);
+  const [w, h] = [right - left, bottom - top];
+  return (
+    <div>
+      <div className='evidence-title'>{of === 1 ? 'The changed field' : boxes.length < of ? `${boxes.length} of the ${of} changed fields` : `The ${of} changed fields`}, outlined in red on the page too</div>
+      <div className='evidence-close-up'>
+        <div className='evidence-shot' style={{ maxWidth: w, aspectRatio: `${w} / ${h}` }}>
+          <img alt='The changed fields on the page' src={`data:image/jpeg;base64,${data}`} style={{ position: 'absolute', maxWidth: 'none', width: `${width / w * 100}%`, left: `${-left / w * 100}%`, top: `${-top / h * 100}%` }} />
+          {boxes.map((box, index) => <div key={index} className='evidence-box evidence-changed' style={{
+            left: `${(box.x - left - 5) / w * 100}%`,
+            top: `${(box.y - top - 5) / h * 100}%`,
+            width: `${(box.width + 10) / w * 100}%`,
+            height: `${(box.height + 10) / h * 100}%`,
+          }} />)}
+        </div>
+      </div>
+    </div>
+  );
 };
 
 // How the page differs from before the client touched it, compared by the gateway.
@@ -93,6 +118,7 @@ const EvidenceView: React.FC<{ evidence: Evidence }> = ({ evidence }) => {
   const extra = form ? [form.more ? `${form.more} more` : '', form.hidden ? `${form.hidden} hidden` : ''].filter(Boolean).join(', ') : '';
   return (
     <div className='evidence'>
+      {evidence.closeUp && <CloseUpView closeUp={evidence.closeUp} />}
       {evidence.claim && (
         <div>
           <div className='evidence-title'>How the client describes the target (not checked)</div>
@@ -159,6 +185,55 @@ const EvidenceView: React.FC<{ evidence: Evidence }> = ({ evidence }) => {
   );
 };
 
+// The question in plain words, for the tools a prompt is usually about. Others are named as they are.
+const ACTIONS: Record<string, string> = {
+  browser_navigate: 'Open',
+  browser_navigate_back: 'Go back to',
+  browser_snapshot: 'Read',
+  browser_take_screenshot: 'Take a picture of',
+  browser_click: 'Click on',
+  browser_type: 'Type on',
+  browser_fill_form: 'Fill in a form on',
+  browser_select_option: 'Choose an option on',
+  browser_press_key: 'Press a key on',
+  browser_file_upload: 'Upload a file to',
+};
+
+const countdown = (seconds: number) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+
+// The question on top, details that scroll in the middle, and the answers always in view. The window
+// grows to fit: Chrome's own "started debugging" bar takes height from it after it opens.
+const Prompt: React.FC<{ title: React.ReactNode, from: React.ReactNode, footer: React.ReactNode, children?: React.ReactNode }> = ({ title, from, footer, children }) => {
+  const body = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    let tries = 0;
+    const fit = () => {
+      const missing = body.current ? body.current.scrollHeight - body.current.clientHeight : 0;
+      const height = Math.min(window.outerHeight + missing, 860, window.screen.availHeight);
+      if (missing > 0 && height > window.outerHeight && tries++ < 5)
+        window.resizeTo(window.outerWidth, height);
+    };
+    fit();
+    window.addEventListener('resize', fit);
+    return () => window.removeEventListener('resize', fit);
+  }, []);
+  return (
+    <div className='prompt'>
+      <div className='prompt-body card-body' ref={body}>
+        <header className='prompt-header'>
+          <img className='page-logo' src='icons/icon-48.png' alt='' />
+          <div>
+            <h1 className='prompt-title'>{title}</h1>
+            <div className='muted'>{from}</div>
+          </div>
+        </header>
+        {children}
+      </div>
+      <footer className='prompt-footer'>{footer}</footer>
+    </div>
+  );
+};
+
 const ApproveApp: React.FC = () => {
   const [details, setDetails] = useState<ApprovalDetails | null | undefined>(undefined);
   const [secondsLeft, setSecondsLeft] = useState<number | undefined>(undefined);
@@ -188,72 +263,48 @@ const ApproveApp: React.FC = () => {
 
   if (details === undefined)
     return null;
-  if (details === null) {
-    return (
-      <div className='page'>
-        <PageHeader />
-        <div className='card'><div className='status-banner empty'>This request is no longer waiting. You can close this window.</div></div>
-      </div>
-    );
-  }
-  const who = WHO[details.role] ?? 'A client';
+  if (details === null)
+    return <Prompt title='Nothing to answer' from='This request is no longer waiting. You can close this window.' footer={null} />;
+
+  const review = details.kind === 'review';
   const facts = details.evidence?.facts;
-  const what = facts ? `${facts.verb}${facts.label ? ` “${facts.label}”` : ''}` : '';
-  if (details.kind === 'review') {
+  const verb = facts?.verb ? facts.verb[0].toUpperCase() + facts.verb.slice(1) : '';
+  const title = facts
+    ? <>{verb}{facts.label ? ` “${facts.label}”` : ''} on {details.site}?</>
+    : review ? <>Approve this change on {details.site}?</>
+      : <>{ACTIONS[details.tool] ?? `Use ${details.tool} on`} {details.site}?</>;
+  const from = <>{WHO[details.role] ?? 'A client'}, in the session “{details.sessionName}”</>;
+  const left = secondsLeft !== undefined && <span>{review ? 'Rejected' : 'Denied'} automatically in {countdown(secondsLeft)}</span>;
+
+  if (review) {
     return (
-      <div className='page'>
-        <PageHeader />
-        <div className='card'>
-          <div className='card-body'>
-            <div className='warning-banner'>
-              {icons.alert()}
-              {facts
-                ? <div>{who} is about to <strong>{what}</strong> in the session “{details.sessionName}” on <strong>{details.site}</strong>. It is held until you answer. The page is in the window behind this one.</div>
-                : <div>{who} asks you to review a change in the session “{details.sessionName}” on <strong>{details.site}</strong> before it goes ahead. The page is in the window behind this one.</div>}
-            </div>
-            {details.summary && <div className='review-summary' style={{ whiteSpace: 'pre-wrap' }}>{details.summary}</div>}
-            {details.evidence && <EvidenceView evidence={details.evidence} />}
-            <textarea className='review-note' style={{ width: '100%', boxSizing: 'border-box' }} rows={3} placeholder='Optional note back to the agent' value={note} onChange={event => setNote(event.target.value)} />
-            {secondsLeft !== undefined && <div className='muted'>Rejected automatically in {secondsLeft}s.</div>}
-          </div>
-          <div className={details.evidence ? 'card-footer sticky-footer' : 'card-footer'}>
-            <Button variant='default' onClick={() => answer('deny')}>Reject</Button>
-            <Button variant='primary' onClick={() => answer('once')}>Approve</Button>
-          </div>
+      <Prompt title={title} from={from} footer={<>
+        <textarea className='review-note' rows={2} placeholder='Optional note back to the agent' value={note} onChange={event => setNote(event.target.value)} />
+        <div className='prompt-buttons'>
+          <Button variant='default' onClick={() => answer('deny')}>Reject</Button>
+          <Button variant='primary' onClick={() => answer('once')}>Approve</Button>
         </div>
-      </div>
+        <div className='prompt-small'>{left}</div>
+      </>}>
+        <div className='muted'>{facts ? 'The action is held until you answer.' : 'Asked for by the client, before it goes ahead.'} The page is in the window behind this one.</div>
+        {details.summary && <div><div className='evidence-title'>What the client says (not checked)</div><div className='review-summary'>{details.summary}</div></div>}
+        {details.evidence && <EvidenceView evidence={details.evidence} />}
+      </Prompt>
     );
   }
   return (
-    <div className='page'>
-      <PageHeader />
-      <div className='card'>
-        <div className='card-body'>
-          <div className='warning-banner'>
-            {icons.alert()}
-            <div>
-              {who} wants to use <strong>{details.tool}</strong> on <strong>{details.site}</strong> in
-              the session “{details.sessionName}”.
-            </div>
-          </div>
-          <div className='muted' style={{ wordBreak: 'break-all' }}>{details.url}</div>
-          {!details.allowSession && <div className='muted'>This page is marked sensitive, so each action on it asks again. The page is in the window behind this one.</div>}
-          {details.evidence && <EvidenceView evidence={details.evidence} />}
-          {secondsLeft !== undefined && <div className='muted'>Denied automatically in {secondsLeft}s.</div>}
-        </div>
-        <div className='card-footer'>
-          <Button variant='default' onClick={() => answer('deny')}>Deny</Button>
-          <Button variant='default' onClick={() => answer('once')}>Allow once</Button>
-          {details.allowSession && <Button variant='primary' onClick={() => answer('session')}>Allow {details.site} for this session</Button>}
-        </div>
+    <Prompt title={title} from={from} footer={<>
+      {details.allowSession && <Button variant='primary' onClick={() => answer('session')}>Allow {details.site} for this session</Button>}
+      <div className='prompt-buttons'>
+        <Button variant='default' onClick={() => answer('deny')}>Deny</Button>
+        <Button variant='default' onClick={() => answer('once')}>Allow once</Button>
       </div>
-      <div className='card'>
-        <div className='card-footer'>
-          <div className='muted'>Detach every session and deny everything that is waiting.</div>
-          <Button variant='default' onClick={stopAll}>Stop all sessions</Button>
-        </div>
-      </div>
-    </div>
+      <div className='prompt-small'>{left}<button className='link-button' title='Detach every session and deny everything that is waiting' onClick={stopAll}>Stop all sessions</button></div>
+    </>}>
+      <div className='prompt-target'><code>{details.tool}</code><span>{details.url}</span></div>
+      {!details.allowSession && <div className='muted'>This page is marked sensitive, so each action on it asks again. The page is in the window behind this one.</div>}
+      {details.evidence && <EvidenceView evidence={details.evidence} />}
+    </Prompt>
   );
 };
 

@@ -37,8 +37,8 @@ to make automated traffic look human.
 ## What does not protect you
 
 - **A caller is trusted to show you its forms.** With `prompt_in_client` on (the default), a
-  caller that can show MCP forms gets each prompt as well as Chrome. A client configured to
-  answer forms by itself, or anything else holding the caller token, can then approve its own
+  caller that can show MCP forms gets each prompt: alone when the question is whether it may use a
+  site, and beside Chrome for an action on a page. A client configured to answer forms by itself, or anything else holding the caller token, can then approve its own
   actions. Set `prompt_in_client: false` to keep every decision in Chrome.
 - **Anything with the caller token can use your signed-in browser** within the policy. Treat it
   like a password.

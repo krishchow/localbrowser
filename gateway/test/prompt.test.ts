@@ -13,6 +13,7 @@ import { answerFrom, formFor } from '../src/clientPrompt.ts';
 import { createMcpHttpServer } from '../src/server.ts';
 
 import type { ApprovalRequest } from '../src/approvals.ts';
+import type { Change } from '../src/changes.ts';
 import type { ClientAnswer, ClientPrompt } from '../src/clientPrompt.ts';
 
 const REVIEW: ApprovalRequest = {
@@ -26,17 +27,47 @@ const REVIEW: ApprovalRequest = {
 };
 const APPROVAL: ApprovalRequest = { sessionId: 's-1', sessionName: 'shop', role: 'caller', tool: 'browser_navigate', site: 'news.example', url: 'https://news.example/', allowSession: true };
 
-test('the form says what the Chrome prompt says, without the picture', () => {
+test('the form is the question and an answer', () => {
   const form = formFor(REVIEW);
-  assert.match(form.message, /This client is about to Click “Place order” in the session “shop” on shop\.example/);
-  assert.match(form.message, /Why you are asked:\n- It submits a form to shop\.example\/order\./);
-  assert.match(form.message, /- Sends to: https:\/\/shop\.example\/order \(POST\)\n- qty: 2\n- pw: not shown \(8 characters\)\n- and 1 field not listed/);
-  assert.match(form.message, /How the client describes the target \(not checked\): the Continue button/);
-  assert.match(form.message, /outlined, is in the prompt window in Chrome/);
+  assert.equal(form.message, 'Click “Place order” on shop.example?\nWhat changed on the page is not known. Look at Chrome before you answer.');
   assert.deepEqual((form.requestedSchema.properties.decision as any).enum, ['approve', 'reject']);
   assert.ok(form.requestedSchema.properties.note);
-  assert.deepEqual((formFor(APPROVAL).requestedSchema.properties.decision as any).enum, ['allow once', 'allow for this session', 'deny']);
+  // Only site access starts on an answer.
+  const site = formFor(APPROVAL);
+  assert.deepEqual(site.requestedSchema.properties.decision, { type: 'string', title: 'Decision', enum: ['allow for this session', 'allow once', 'deny'], default: 'allow for this session' });
+  assert.equal(site.message, 'Open news.example?\nAsked by this client, session “shop”.\nhttps://news.example/');
+  for (const held of [REVIEW, { ...APPROVAL, allowSession: false }, { ...REVIEW, allowSession: true }])
+    assert.ok(!('default' in formFor(held).requestedSchema.properties.decision));
   assert.deepEqual((formFor({ ...APPROVAL, allowSession: false }).requestedSchema.properties.decision as any).enum, ['allow once', 'deny']);
+});
+
+test('the form is four lines at most, with what changed in them', () => {
+  const uri = (host: string) => `https://auth.${host}.somerville-housing-loans.example.com/oauth2/idpresponse`;
+  const review = (changes: Change[], more: object = {}, rest: Partial<ApprovalRequest> = {}): string[] => formFor({
+    ...REVIEW, ...rest, evidence: { facts: { verb: 'Click', kinds: [], label: 'Save' }, reasons: [], trail: { changes: { changes, unchanged: 114, incomplete: false }, steps: [], earlierSteps: 0 }, ...more },
+  }).message.split('\n');
+  const added = (n: number, after: string): Change => ({ field: `URIs ${n}`, kind: 'added', after });
+  // Two long addresses: a line each, whole.
+  assert.deepEqual(review([added(1, uri('staging')), added(2, uri('www'))]), [
+    'Click “Save” on shop.example?', '2 added, 0 changed, 0 removed, 114 unchanged.', `Added URIs 1: ${uri('staging')}`, `Added URIs 2: ${uri('www')}`,
+  ]);
+  // More than fit: the count says so, and where the rest is.
+  assert.deepEqual(review([added(1, 'a'), added(2, 'b'), { field: 'URIs 3', kind: 'removed', before: 'c' }]).slice(1), [
+    '2 added, 0 changed, 1 removed, 114 unchanged.', 'Added URIs 1: a', 'and 2 more. See them in Chrome before you answer.',
+  ]);
+  // Line breaks in a value or a label cannot push a change out of sight.
+  assert.equal(review([added(1, 'a\n\n\n\nb\u2028c')])[2], 'Added URIs 1: a b c');
+  assert.equal(review([added(1, 'a')], { facts: { verb: 'Click', kinds: [], label: 'Save\n\n\n\nx' } }).length, 3);
+  assert.match(review([added(1, 'a')], { analysis: { model: 'm', verdict: 'differs', notes: [] } })[0], /DOES NOT MATCH/);
+  assert.equal(review([], {}, { summary: 'Adds\ntwo' })[2], 'The client says: Adds two');
+  // An ordinary click or typing names its target.
+  const step = (facts: object) => formFor({ ...APPROVAL, tool: 'browser_click', evidence: { facts: { kinds: [], ...facts } as any, reasons: [] } }).message.split('\n');
+  assert.deepEqual(step({ verb: 'Click', label: 'Add URI' }), ['Click “Add URI” on news.example?', 'Asked by this client, session “shop”.', '“Allow for this session” covers later steps on this site, except those your policy holds.']);
+  assert.deepEqual(step({ verb: 'Type', label: 'URIs 4', input: uri('staging') }).slice(0, 3), ['Type “URIs 4” on news.example?', 'Asked by this client, session “shop”.', `Enters: ${uri('staging')}`]);
+  // A long address is broken, not cut, and a longer one keeps its start.
+  const long = `https://news.example/${'x'.repeat(100)}`;
+  assert.equal(formFor({ ...APPROVAL, url: long }).message.split('\n').slice(2).join(''), long);
+  assert.equal(formFor({ ...APPROVAL, url: `https://news.example/${'x'.repeat(5000)}` }).message.split('\n').length, 3);
 });
 
 test('only a clear answer from the form counts', () => {
@@ -116,6 +147,35 @@ test('the first surface a person answers on wins, and the other prompt is withdr
   assert.equal((await pending).answer, 'session');
   assert.equal(approvals.list().length, 0);
 
+  // Access to a site is asked in the client alone. An answer there never opens Chrome.
+  for (const [reply, answer] of [
+    [{ action: 'accept', content: { decision: 'allow for this session' } }, 'session'],
+    [{ action: 'accept', content: { decision: 'allow once' } }, 'once'],
+    [{ action: 'decline' }, 'deny'],
+  ] as [ClientAnswer, string][]) {
+    made = fakeBridge();
+    assert.equal((await new Approvals(made.bridge, 5).ask({ ...APPROVAL, client: async () => reply })).answer, answer);
+    assert.equal(made.open.size, 0, 'Chrome asked as well');
+  }
+  // Silence in the client is a denial, not a second prompt. A client that fails hands over to Chrome.
+  made = fakeBridge();
+  result = await new Approvals(made.bridge, 5).ask({ ...APPROVAL, client: async () => { throw new Error('Request timed out'); } });
+  assert.equal(result.timedOut, true);
+  assert.equal(made.open.size, 0);
+  made = fakeBridge();
+  pending = new Approvals(made.bridge, 5).ask({ ...APPROVAL, client: async () => { throw new Error('closed'); } });
+  await settle();
+  [...made.open.values()][0].resolve({ decision: 'once' });
+  assert.equal((await pending).answer, 'once');
+  // A sensitive page asks about each action, in both places.
+  made = fakeBridge();
+  pending = new Approvals(made.bridge, 5).ask({ ...APPROVAL, allowSession: false, client: async () => ({ action: 'cancel' }) });
+  await settle();
+  assert.equal(made.open.size, 1);
+  [...made.open.values()][0].resolve({ decision: 'once' });
+  assert.equal((await pending).answer, 'once');
+  assert.doesNotMatch(formFor(APPROVAL).message, /Chrome/);
+
   // Nobody anywhere.
   made = fakeBridge();
   pending = new Approvals(made.bridge, 5).ask({ ...APPROVAL, client: async () => ({ action: 'cancel' }) });
@@ -162,7 +222,7 @@ test('over HTTP a waiting tool call puts the form to a client that shows forms, 
       return { action: 'accept', content: { decision: 'approve', note: 'from the client' } };
     });
     assert.deepEqual(JSON.parse(text(await withForms.callTool({ name: 'ask', arguments: {} }))), { answer: 'once', note: 'from the client', byUser: true });
-    assert.match(forms[0], /is about to Click “Place order”/);
+    assert.match(forms[0], /^Click “Place order” on shop\.example\?/);
 
     const plain = await connect(tokens.caller, {});
     assert.equal(text(await plain.callTool({ name: 'ask', arguments: {} })), 'no form');

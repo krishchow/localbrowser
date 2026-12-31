@@ -101,7 +101,7 @@ const context = await chromium.launchPersistentContext(profileDir, {
 
 // What the "user" answers to the next approval prompts, in order. An empty queue leaves the prompt open.
 const answers: (RegExp | 'ignore' | { button: RegExp, note: string })[] = [];
-const prompts: { text: string, buttons: string[], picture: boolean, outlined: boolean }[] = [];
+const prompts: { text: string, buttons: string[], picture: boolean, outlined: boolean, closeUp: number }[] = [];
 // A prompt can close under the handler, when it is answered somewhere else.
 context.on('page', page => void onPage(page).catch(() => {}));
 async function onPage(page: Page): Promise<void> {
@@ -114,6 +114,7 @@ async function onPage(page: Page): Promise<void> {
     // count() does not wait; evaluate() on a missing element would, past the prompt's own timeout.
     picture: await page.locator('.evidence-shot img').count() > 0 && await page.locator('.evidence-shot img').last().evaluate((image: any) => image.decode().then(() => image.naturalWidth > 100, () => false)),
     outlined: await page.locator('.evidence-box').count() > 0,
+    closeUp: await page.locator('.evidence-close-up .evidence-box').count(),
   });
   // E2E_SHOTS=<folder> keeps a picture of every prompt, to look at the layout.
   if (process.env.E2E_SHOTS)
@@ -257,7 +258,7 @@ try {
     assert.deepEqual(orders, []);
     assert.equal(prompts.length, before + 1);
     const prompt = prompts.at(-1)!;
-    assert.match(prompt.text, /is about to Click “Place order”/);
+    assert.match(prompt.text, /Click “Place order” on /);
     assert.match(prompt.text, /Why you are asked[\s\S]*It submits a form to 127\.0\.0\.1:\d+\/order/);
     assert.match(prompt.text, /qty\s+2/);
     assert.match(prompt.text, /not shown \(8 characters\)/);
@@ -304,6 +305,8 @@ try {
     assert.match(prompt.text, /Changed\s+URIs 2\s+https:\/\/auth\.two\.example\/cb\s+https:\/\/evil\.example\/cb/);
     assert.match(prompt.text, /Added\s+URIs 4\s+https:\/\/auth\.four\.example\/cb/);
     assert.match(prompt.text, /4 other fields unchanged/);
+    assert.equal(prompt.closeUp, 2, 'the close-up does not outline both changed fields');
+    assert.ok(prompt.text.indexOf('The 2 changed fields') < prompt.text.indexOf('How the client describes'), 'the close-up is not at the top');
     assert.match(prompt.text, /Steps so far \(\d+\), with pictures/);
     assert.doesNotMatch(prompt.text, /s3cr3t/);
     if (modelPort)
@@ -364,12 +367,23 @@ try {
     assert.match(text(approved), /approved it\. Their note: from the harness/);
     assert.deepEqual(orders, ['qty=2&pw=hunter22']);
     assert.equal(forms.length, 1);
-    assert.match(forms[0], /is about to Click “Place order”[\s\S]*- qty: 2\n- pw: not shown \(8 characters\)/);
+    assert.match(forms[0], /^Click “Place order” on 127\.0\.0\.1\?/);
     assert.doesNotMatch(forms[0], /hunter22/);
     assert.equal(prompts.length, before + 1, 'the prompt in Chrome did not open beside the form');
     await new Promise(done => setTimeout(done, 500));
     assert.ok(!context.pages().some(page => page.url().includes('/approve.html')), 'the prompt in Chrome stayed open');
     assert.equal(windowWith(await browserState(), `${shopUrl}order`)!.state, 'minimized');
+    // A site nobody has allowed yet: the form alone asks, and Chrome shows nothing.
+    const asked = prompts.length;
+    harness.setRequestHandler(ElicitRequestSchema, async request => {
+      forms.push(request.params.message);
+      await new Promise(done => setTimeout(done, 1500));
+      return { action: 'accept', content: { decision: 'allow once' } };
+    });
+    const site = await harness.callTool({ name: 'browser_navigate', arguments: { session, url: 'https://example.com/' } });
+    assert.ok(!site.isError, text(site));
+    assert.match(forms.at(-1)!, /^Open example\.com\?/);
+    assert.equal(prompts.length, asked, 'Chrome asked as well');
     await harness.close();
     const back = await caller.callTool({ name: 'browser_navigate', arguments: { session, url: 'https://example.org/' } });
     assert.ok(!back.isError, text(back));
@@ -381,7 +395,7 @@ try {
     const navigated = await caller.callTool({ name: 'browser_navigate', arguments: { session, url: 'https://example.com/' } });
     assert.ok(!navigated.isError, text(navigated));
     assert.equal(prompts.length, before + 1);
-    assert.match(prompts.at(-1)!.text, /browser_navigate on example\.com/);
+    assert.match(prompts.at(-1)!.text, /Open example\.com\?/);
     const snapshot = await caller.callTool({ name: 'browser_snapshot', arguments: { session } });
     assert.ok(!snapshot.isError, text(snapshot));
     assert.match(text(snapshot), /Learn more/);
