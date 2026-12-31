@@ -118,7 +118,8 @@ export function validatePolicy(raw: any): Policy {
     review_timeout_seconds: raw.review_timeout_seconds ?? DEFAULT_POLICY.review_timeout_seconds,
     prompt_in_client: raw.prompt_in_client ?? DEFAULT_POLICY.prompt_in_client,
     step_pictures: raw.step_pictures ?? DEFAULT_POLICY.step_pictures,
-    rules: raw.rules ?? [],
+    // Leaving the rules out must not switch them off. An empty list does.
+    rules: raw.rules ?? DEFAULT_POLICY.rules,
   };
   if (!effects.includes(policy.default) || policy.default === 'review')
     throw new Error(`policy: default must be one of ${effects.filter(effect => effect !== 'review').join(', ')}`);

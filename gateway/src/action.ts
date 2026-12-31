@@ -29,7 +29,7 @@ export type ActionFacts = {
   label: string;
   target?: { tag: string, type: string };
   form?: { method: string, action: string, fields: FormField[], hidden: number, more: number };
-  // What the tool itself types or uploads. A value for a password field is never included.
+  // What the tool itself types or uploads. A value for a password, card or one-time-code field is never included.
   input?: string;
 };
 
@@ -70,6 +70,8 @@ type Probe = {
   hidden: number;
   more: number;
   sensitive: boolean;
+  // The element itself takes a password, a card number or a one-time code.
+  secret: boolean;
 };
 
 const REF = /^(f\d+)?e\d+$/;
@@ -104,7 +106,8 @@ function probe(el: Element, enter: boolean): Probe {
     // Enter in a one-line field submits its form.
     submits = tag === 'input' && !['checkbox', 'radio', 'file', 'button', 'reset', 'range', 'color'].includes(type);
   }
-  const result: Probe = { tag, type, label, submits, method: '', action: '', addressed: false, fields: [], hidden: 0, more: 0, sensitive: false };
+  const secret = type === 'password' || /^cc-|password|one-time-code/.test(attribute(el, 'autocomplete').toLowerCase()) || /card.?(number|num|no)\b|cvv|cvc|pass(word|wd)|ssn|otp/i.test(attribute(el, 'name'));
+  const result: Probe = { tag, type, label, submits, method: '', action: '', addressed: false, fields: [], hidden: 0, more: 0, sensitive: false, secret };
   if (!form || !submits)
     return result;
 
@@ -168,7 +171,7 @@ function factsFrom(verb: string, found: Probe, input?: string): ActionFacts {
     label: found.label,
     target: { tag: found.tag, type: found.type },
     form: found.submits ? { method: found.method, action: found.action, fields: found.fields, hidden: found.hidden, more: found.more } : undefined,
-    input: input === undefined ? undefined : found.type === 'password' ? `not shown (${input.length} characters)` : input.slice(0, 300),
+    input: input === undefined ? undefined : found.secret ? `not shown (${input.length} characters)` : input.slice(0, 300),
   };
 }
 

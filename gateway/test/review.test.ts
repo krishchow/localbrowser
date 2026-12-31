@@ -162,6 +162,17 @@ test('the gateway reads what an action does from the page', async t => {
   assert.notEqual(fingerprint(changed!.facts), fingerprint(order!.facts));
 });
 
+test('text typed into a password, card or code field is never shown', async t => {
+  if (skip)
+    return t.skip(skip);
+  const other = await context.newPage();
+  await other.setContent('<input aria-label="A" type="password"><input aria-label="B" autocomplete="cc-number"><input aria-label="C" autocomplete="one-time-code"><input aria-label="D" name="cvv"><input aria-label="E" name="city">');
+  const typed = async (label: string) => (await inspectAction(other, 'browser_type', { target: `[aria-label=${label}]`, text: '41111111', submit: true }))?.facts.input;
+  assert.deepEqual([await typed('A'), await typed('B'), await typed('C'), await typed('D'), await typed('E')],
+    [...Array(4).fill('not shown (8 characters)'), '41111111']);
+  await other.close();
+});
+
 test('the default policy wants a sign-off on actions that commit, and on nothing else', () => {
   const effect = (tool: string, action?: { kinds: string[], label: string }, url = 'https://shop.example/cart') => decide(DEFAULT_POLICY, { role: 'agent', tool, readOnly: false, url, action }).effect;
   assert.equal(effect('browser_click', { kinds: ['submit'], label: 'Continue' }), 'review');
