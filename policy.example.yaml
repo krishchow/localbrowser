@@ -45,6 +45,20 @@ step_pictures: true
 #   command: REVIEW_URL=http://host.docker.internal:8080/v1 node scripts/review.mjs
 #   timeout_seconds: 60
 #   on_no: ask      # ask: the prompt shows the no and you decide. stop (default): you are not asked
+#   auto_steps: false   # true: its yes runs an auto step of a runbook without asking you. Try it while off first
+
+# Buttons that are signed off every time, on every site, whatever `rules` allow, also after "allow for
+# this session" and inside a runbook. Only a deny rule goes before this. Regular expressions against the
+# label, case-insensitive. An empty list turns it off.
+always_ask: ['^(\S+\s+){0,3}[^a-z\s]*(save|delete|remove)(?![a-z])']
+
+# A git repository with runbook files: see Runbooks in README.md. The gateway fetches it again when
+# its copy is older than refresh_minutes. A private one needs RUNBOOKS_TOKEN in .env.
+# runbooks:
+#   repo: https://github.com/you/runbooks
+#   branch: main
+#   folder: browser       # leave out for the top of the repository
+#   refresh_minutes: 5
 
 rules:
   # Script in a signed-in page can do anything the page can. Needs ENABLE_CODE_TOOLS=true as well.

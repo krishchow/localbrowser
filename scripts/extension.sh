@@ -12,6 +12,8 @@ ROOT=$PWD
 DIST="$ROOT/extension/dist"
 
 [ -f .env ] || scripts/init-env.sh
+# Without the file Docker makes an empty folder in its place, and the gateway cannot start.
+[ -e policy.yaml ] || cp policy.example.yaml policy.yaml
 env_value() { grep "^$1=" .env | head -1 | cut -d= -f2-; }
 PORT=$(env_value MCP_PORT); PORT=${PORT:-8787}
 TOKEN=$(env_value CALLER_TOKEN)

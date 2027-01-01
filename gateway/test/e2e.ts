@@ -232,6 +232,15 @@ try {
     assert.equal(windowWith(await browserState(), 'https://example.org/')!.state, 'minimized');
   });
 
+  await check('a runbook is approved in Chrome, with every step and its mark', async () => {
+    answers.push(/Reject/);
+    // The longest list there can be.
+    const steps = Array.from({ length: 20 }, (_, n) => ({ site: 'example.org', does: `Press button ${n + 1}${' and wait'.repeat(53)}` }));
+    const asked = await caller.callTool({ name: 'session_runbook', arguments: { session, steps } });
+    assert.equal(JSON.parse(text(asked)).decision, 'rejected');
+    assert.match(prompts.at(-1)!.text, /Written by the client\. AUTO: .* ASK: every click asks\.[\s\S]*1\. ASK on example\.org: Press button 1[\s\S]*20\. ASK on example\.org: Press button 20( and wait){53}$/);
+  });
+
   await check('an action that submits a form is held, and the prompt shows what the gateway read', async () => {
     const opened = await caller.callTool({ name: 'browser_navigate', arguments: { session, url: shopUrl } });
     assert.ok(!opened.isError, text(opened));

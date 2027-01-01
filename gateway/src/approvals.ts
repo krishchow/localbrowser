@@ -27,6 +27,10 @@ export type ApprovalRequest = {
   // 'review': the client describes a change, and the user approves or rejects it while looking at the page.
   kind?: 'approval' | 'review';
   summary?: string;
+  // For a runbook: its name and the commit it came from, or that the client wrote it.
+  source?: string;
+  // What the marks of a runbook mean.
+  explain?: string;
   // Bridge id of a session whose window comes to the front while the prompt is open.
   showSession?: string;
   // The gateway brought a minimized session window forward to take the picture; minimize it again afterwards.

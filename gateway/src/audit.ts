@@ -14,6 +14,9 @@ export type AuditEvent = {
   rule?: number | string;
   // What the gateway read the action to be. Form values are never recorded.
   action?: { verb: string, label: string, kinds: string[] };
+  // What the reviewer answered, without its reason, which can quote the page. `step` and `mark` only when a runbook step was
+  // current; `covered` when that step let the action run unasked; `why` is a code for what kept an auto step from it.
+  review?: { verdict: 'yes' | 'no' | 'none', step?: number, mark?: 'auto' | 'ask', covered: boolean, why?: string };
   ok?: boolean;
   error?: string;
   ms?: number;

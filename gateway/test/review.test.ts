@@ -304,7 +304,7 @@ test('a held action runs only when the user approves the page as it still is', a
   made = toolbox(() => ({ answer: 'deny', reason: 'the user denied it', byUser: true }));
   const del = await made.box.call('caller', 'browser_click', { session: 's-test', target: ref(/button "Delete account" \[ref=(\w+)\]/) });
   assert.ok(del.isError);
-  assert.deepEqual(made.asked[0].evidence!.reasons, ['Its label, “Delete account”, is one the policy wants signed off.']);
+  assert.deepEqual(made.asked[0].evidence!.reasons, ['Your policy always asks about a button labelled “Delete account”.']);
   assert.equal(await page.title(), 'Shop');
   const typed = await made.box.call('caller', 'browser_type', { session: 's-test', target: ref(/textbox "Quantity" \[ref=(\w+)\]/), text: '5', submit: true });
   assert.ok(typed.isError);

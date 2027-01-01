@@ -2,7 +2,6 @@
 // Chromium; the policy that is read again while the gateway runs; and the second opinion.
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
 import { readFileSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
@@ -150,7 +149,7 @@ test('Save on a console is held with the exact change, the steps and pictures; t
   assert.ok(!result.isError, text(result));
   assert.equal(made.asked.length, 1);
   const { trail, reasons, claim, analysis } = made.asked[0].evidence!;
-  assert.deepEqual(reasons, ['Its label, “Save”, is one the policy wants signed off.']);
+  assert.deepEqual(reasons, ['Your policy always asks about a button labelled “Save”.']);
   assert.deepEqual(trail!.changes, { changes: [{ field: 'URIs 4', kind: 'added', after: NEW }], unchanged: 5, incomplete: false });
   assert.equal(claim, `Save: add ${NEW}, remove nothing`);
   assert.equal(analysis, undefined);
@@ -332,7 +331,7 @@ test('session_check says what a click would meet, and clicks nothing', async t =
   const made = await start(no);
   await made.addUri();
   const check = async (pattern: RegExp) => JSON.parse(text(await made.call('session_check', { target: await made.ref(pattern) })));
-  assert.deepEqual(await check(/button "Save"(?: \[active\])? \[ref=(\w+)\]/), { label: 'Save', effect: 'review', rule: 4 });
+  assert.deepEqual(await check(/button "Save"(?: \[active\])? \[ref=(\w+)\]/), { label: 'Save', effect: 'review', rule: 'always_ask' });
   assert.equal((await check(/button "Add URI" \[ref=(\w+)\]/)).effect, 'allow');
   assert.equal(await page().locator('#uris input').count(), 4);
   assert.ok((await made.call('session_check', { target: 'e999' })).isError);
@@ -491,7 +490,7 @@ test('the reviewer gets what the check needs and nothing more', () => {
   const change = (field: string) => ({ field, kind: 'added' as const, after: 'v' });
   const base: ReviewInput = {
     claim: 'Saves one address', task: 'the shop', openedAt: Date.now(), url: 'https://x.example/a?token=T0KEN#frag',
-    facts: { verb: 'Upload a file', kinds: ['upload'], label: 'Save', input: 'list.csv', form: { method: 'post', action: 'https://x.example/save?sid=S3SSION', fields: [{ name: 'note', type: 'text', value: 'UNCHANGED' }], hidden: 0, more: 0 } },
+    facts: { verb: 'Upload a file', kinds: ['upload'], label: 'Save', input: 'list.csv', form: { method: 'post', action: 'https://x.example/save?sid=S3SSION', fields: [{ name: 'note', type: 'text', value: 'UNCHANGED' }], hidden: 0, hiddenNames: [], more: 0 } },
     steps: [{ n: 1, what: 'Type into “Name”', outcome: 'ran', changes: [change('EARLIER')] }],
     changes: { changes: [change('Name')], unchanged: 3, incomplete: false },
   };
@@ -611,7 +610,7 @@ test('a policy edit counts at once, and a broken one changes nothing', () => {
   }
 });
 
-test('by default the consoles hold Save, and ordinary sites do not', () => {
+test('by default the consoles hold Apply, ordinary sites do not, and Save is held on both', () => {
   const effect = (url: string, label: string, kinds: string[] = []) => decide(DEFAULT_POLICY, { role: 'caller', tool: 'browser_click', readOnly: false, url, action: { kinds, label } }).effect;
   for (const url of ['https://console.cloud.google.com/auth/clients/x', 'https://us-east-1.console.aws.amazon.com/iam', 'https://portal.azure.com/']) {
     for (const label of ['Save', 'Save changes', 'Apply', 'Create', 'Disable'])
@@ -620,7 +619,8 @@ test('by default the consoles hold Save, and ordinary sites do not', () => {
     for (const label of ['Add URI', 'Create credentials', 'Next', 'Saved searches'])
       assert.equal(effect(url, label), 'ask', `${label} on ${url}`);
   }
-  assert.equal(effect('https://example.com/', 'Save'), 'ask');
+  assert.equal(effect('https://example.com/', 'Apply'), 'ask');
+  assert.equal(effect('https://example.com/', 'Save'), 'review');
   assert.equal(effect('https://example.com/', 'Continue', ['script-form']), 'ask');
 });
 

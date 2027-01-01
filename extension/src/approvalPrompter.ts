@@ -48,6 +48,9 @@ export type ApprovalDetails = {
   // 'review': the client describes a change and waits for the user to approve or reject it.
   kind: 'approval' | 'review';
   summary: string;
+  // For a runbook: where its steps come from.
+  source?: string;
+  explain?: string;
   evidence?: Evidence;
 };
 
@@ -123,12 +126,12 @@ export class ApprovalPrompter {
 
   private _notify(details: ApprovalDetails): void {
     const facts = details.evidence?.facts;
-    const what = facts ? `${facts.verb}${facts.label ? ` “${facts.label}”` : ''}` : details.kind === 'review' ? 'a change' : details.tool;
+    const what = facts ? `${facts.verb}${facts.label ? ` “${facts.label}”` : ''}` : details.tool === 'session_runbook' ? 'A runbook' : details.kind === 'review' ? 'a change' : details.tool;
     try {
       chrome.notifications?.create(details.approvalId, {
         type: 'basic',
         iconUrl: chrome.runtime.getURL('icons/icon-128.png'),
-        title: details.kind === 'review' ? 'A page is waiting for your sign-off' : 'A browser action needs your approval',
+        title: details.tool === 'session_runbook' ? 'A runbook is waiting for your approval' : details.kind === 'review' ? 'A page is waiting for your sign-off' : 'A browser action needs your approval',
         message: `${what} on ${details.site}, in the session “${details.sessionName}”.`,
         requireInteraction: true,
         priority: 2,

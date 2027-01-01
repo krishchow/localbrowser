@@ -66,6 +66,13 @@ function fit(items: string[], room: number): string[] {
   return [...items.slice(0, room - 1), `and ${items.length - room + 1} more. See them in Chrome before you answer.`];
 }
 
+// A summary line is one step: runbook.ts keeps line breaks out of them.
+function runbookLines(request: ApprovalRequest): string[] {
+  const steps = (request.summary ?? '').split('\n');
+  const auto = steps.filter(step => /^\d+\. AUTO /.test(step)).length;
+  return [`Approve ${steps.length} step${steps.length === 1 ? '' : 's'} (${auto} AUTO) and the use of ${request.site}? ${flat(request.source ?? '')}`.slice(0, 200), request.explain ?? '', ...fit(steps, LINES - 2)];
+}
+
 function reviewLines(request: ApprovalRequest): string[] {
   const { facts, trail, analysis, reviewer } = request.evidence ?? {};
   const what = facts ? `${facts.verb}${facts.label ? ` “${flat(facts.label).slice(0, 40)}”` : ''}` : 'Go ahead with this change';
@@ -89,7 +96,7 @@ export function formFor(request: ApprovalRequest): ClientForm {
   const siteAccess = request.kind !== 'review' && request.allowSession;
   const facts = request.evidence?.facts;
   const act = facts ? `${facts.verb}${facts.label ? ` “${flat(facts.label).slice(0, 40)}”` : ''} on` : ACTIONS[request.tool] ?? `Use ${request.tool} on`;
-  const lines = request.kind === 'review' ? reviewLines(request) : [
+  const lines = request.tool === 'session_runbook' ? runbookLines(request) : request.kind === 'review' ? reviewLines(request) : [
     `${act} ${request.site}?`,
     `Asked by ${who.charAt(0).toLowerCase()}${who.slice(1)}, session “${flat(request.sessionName).slice(0, 40)}”.${siteAccess ? '' : ' Also open in Chrome.'}`,
     ...(facts?.input ? fit([`Enters: ${flat(facts.input)}`], 1) : facts ? [] : fit([flat(request.url)], LINES - 2)),

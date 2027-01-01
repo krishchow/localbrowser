@@ -1,0 +1,23 @@
+# An example for a made-up company, Fernhill Books: one address added to a list that all its branches
+# share. To use runbooks of your own, see Runbooks in README.md.
+#
+# Approving it lets the session use the site, so the auto steps open no prompt for that. Save asks: a
+# mistake in this list stops another branch's orders.
+#
+# For the agent: the site may ask the user to sign in at step 1, which is theirs to do. Start each step
+# before its actions. If session_check says review for Save, the click itself asks the user, so
+# session_review would ask the same thing twice.
+title: Send a branch's orders to its stock system
+steps:
+  - site: admin.fernhill.example.com
+    does: Open the notification channel "Shop orders" and read its settings.
+    approval: auto
+  - site: admin.fernhill.example.com
+    does: Press Add address under Live addresses and type {address} in the new row. Change no other field.
+    approval: auto
+  - site: admin.fernhill.example.com
+    does: Press Save, which adds {address} to the Live addresses for the branch {branch}, and changes nothing else.
+    approval: ask
+  - site: admin.fernhill.example.com
+    does: Open the channel again and check that {address} is listed and every other address is still there.
+    approval: auto

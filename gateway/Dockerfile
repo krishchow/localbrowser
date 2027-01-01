@@ -1,5 +1,7 @@
 FROM node:26-slim
 WORKDIR /app
+# git fetches the runbook repository that the policy file can name.
+RUN apt-get update && apt-get install -y --no-install-recommends git ca-certificates && rm -rf /var/lib/apt/lists/*
 # Playwright is used only as a CDP client here; no browser is installed in the image.
 ENV PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD=1 NODE_ENV=production
 COPY package.json package-lock.json ./

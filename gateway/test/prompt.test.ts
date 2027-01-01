@@ -20,7 +20,7 @@ const REVIEW: ApprovalRequest = {
   sessionId: 's-1', sessionName: 'shop', role: 'caller', tool: 'browser_click', site: 'shop.example', url: 'https://shop.example/cart',
   allowSession: false, kind: 'review', showSession: 'b-1',
   evidence: {
-    facts: { verb: 'Click', kinds: ['submit'], label: 'Place order', form: { method: 'post', action: 'https://shop.example/order', fields: [{ name: 'qty', type: 'text', value: '2' }, { name: 'pw', type: 'password', value: 'not shown (8 characters)' }], hidden: 1, more: 0 } },
+    facts: { verb: 'Click', kinds: ['submit'], label: 'Place order', form: { method: 'post', action: 'https://shop.example/order', fields: [{ name: 'qty', type: 'text', value: '2' }, { name: 'pw', type: 'password', value: 'not shown (8 characters)' }], hidden: 1, hiddenNames: [], more: 0 } },
     reasons: ['It submits a form to shop.example/order.'],
     claim: 'the Continue button',
   },
