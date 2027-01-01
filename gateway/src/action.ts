@@ -29,7 +29,11 @@ export type ActionFacts = {
   // The target's label, '' when there is no target.
   label: string;
   target?: { tag: string, type: string };
-  form?: { method: string, action: string, fields: FormField[], hidden: number, more: number };
+  form?: { method: string, action: string, fields: FormField[], hidden: number, hiddenNames: string[], more: number };
+  // The action is on a button or a link.
+  button?: boolean;
+  // Enter in a field presses the form's first submit button: its label.
+  presses?: string;
   // What the tool itself types or uploads. A value for a password, card or one-time-code field is never included.
   input?: string;
 };
@@ -76,7 +80,10 @@ type Probe = {
   addressed: boolean;
   fields: FormField[];
   hidden: number;
+  hiddenNames: string[];
   more: number;
+  button: boolean;
+  presses: string;
   sensitive: boolean;
   // The element itself takes a password, a card number or a one-time code.
   secret: boolean;
@@ -86,7 +93,10 @@ const REF = /^(f\d+)?e\d+$/;
 
 // Runs in the page. It must not use anything outside its own body. Attributes are read with
 // getAttribute because a control named "action" or "method" shadows the form's own property.
-function probe(el: Element, enter: boolean): Probe {
+function probe(start: Element, enter: boolean): Probe {
+  // A click on the icon or the number inside a button is a click on the button.
+  const inside = start.matches('input, select, textarea') ? null : start.closest('button, a, summary, [role=button], [role=link], [role=menuitem]');
+  const el = inside ?? start;
   const clean = (value: unknown) => String(value ?? '').replace(/\s+/g, ' ').trim();
   const cut = (value: unknown, length: number) => {
     const text = clean(value);
@@ -98,11 +108,12 @@ function probe(el: Element, enter: boolean): Probe {
   const isButtonInput = tag === 'input' && ['submit', 'button', 'reset', 'image'].includes(type);
   const typed = tag === 'textarea' || tag === 'select' || (tag === 'input' && !isButtonInput);
   const labels = (el as HTMLInputElement).labels;
-  const label = cut(attribute(el, 'aria-label')
+  const labelOf = (el: Element, typed: boolean, isButtonInput: boolean, labels?: NodeListOf<HTMLLabelElement> | null) => cut(attribute(el, 'aria-label')
     || (typed ? clean(labels?.[0]?.innerText) || attribute(el, 'placeholder') || attribute(el, 'name') : '')
     || (isButtonInput ? clean((el as HTMLInputElement).value) || attribute(el, 'alt') : '')
     || (typed ? '' : clean((el as HTMLElement).innerText))
     || attribute(el, 'title') || attribute(el, 'alt') || attribute(el, 'name'), 120);
+  const label = labelOf(el, typed, isButtonInput, labels);
 
   const submitter = el.closest('button, input[type=submit], input[type=image]');
   const form = (submitter as HTMLButtonElement | null)?.form ?? (el as HTMLInputElement).form ?? el.closest('form');
@@ -115,7 +126,10 @@ function probe(el: Element, enter: boolean): Probe {
     submits = tag === 'input' && !['checkbox', 'radio', 'file', 'button', 'reset', 'range', 'color'].includes(type);
   }
   const secret = type === 'password' || /^cc-|password|one-time-code/.test(attribute(el, 'autocomplete').toLowerCase()) || /card.?(number|num|no)\b|cvv|cvc|pass(word|wd)|ssn|otp/i.test(attribute(el, 'name'));
-  const result: Probe = { tag, type, label, submits, method: '', action: '', addressed: false, fields: [], hidden: 0, more: 0, sensitive: false, secret };
+  // Also the controls that name the form from outside it. A control called "elements" cannot hide them.
+  const controls = form ? Array.from(Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, 'elements')!.get!.call(form) as HTMLFormControlsCollection) : [];
+  const first = submits && !submitter ? controls.find(one => one.matches('button:not([type=button], [type=reset]), input[type=submit]')) : undefined;
+  const result: Probe = { tag, type, label, submits, method: '', action: '', addressed: false, fields: [], hidden: 0, hiddenNames: [], more: 0, button: !!inside || isButtonInput, presses: first ? labelOf(first, false, first.tagName === 'INPUT') : '', sensitive: false, secret };
   if (!form || !submits)
     return result;
 
@@ -128,7 +142,7 @@ function probe(el: Element, enter: boolean): Probe {
   } catch {
     result.action = target;
   }
-  for (const control of Array.from(form.querySelectorAll('input, select, textarea')) as (HTMLInputElement & HTMLSelectElement)[]) {
+  for (const control of controls.filter(one => one.matches('input, select, textarea')) as (HTMLInputElement & HTMLSelectElement)[]) {
     const controlTag = control.tagName.toLowerCase();
     const controlType = controlTag === 'input' ? attribute(control, 'type').toLowerCase() || 'text' : controlTag;
     const name = attribute(control, 'name');
@@ -141,6 +155,9 @@ function probe(el: Element, enter: boolean): Probe {
       continue;
     if (controlType === 'hidden') {
       result.hidden++;
+      // The name only: the value is often a token. One without a name is not sent.
+      if (name && result.hiddenNames.length < 30)
+        result.hiddenNames.push(cut(name, 60));
       continue;
     }
     if ((controlType === 'checkbox' || controlType === 'radio') && !control.checked)
@@ -178,7 +195,9 @@ function factsFrom(verb: string, found: Probe, input?: string): ActionFacts {
     kinds,
     label: found.label,
     target: { tag: found.tag, type: found.type },
-    form: found.submits ? { method: found.method, action: found.action, fields: found.fields, hidden: found.hidden, more: found.more } : undefined,
+    form: found.submits ? { method: found.method, action: found.action, fields: found.fields, hidden: found.hidden, hiddenNames: found.hiddenNames, more: found.more } : undefined,
+    ...(found.button ? { button: true } : {}),
+    ...(found.presses ? { presses: found.presses } : {}),
     input: input === undefined ? undefined : found.secret ? `not shown (${input.length} characters)` : input.slice(0, 300),
   };
 }
@@ -241,8 +260,8 @@ export async function inspectAction(page: Page | undefined, tool: string, args: 
 
 // What a rule may match on. Typing into a field commits nothing, whatever the field is called,
 // so its label is left out; typing and pressing Enter is judged like the key press it ends with.
-export function actionOf(inspection: Inspection | undefined): { kinds: string[], label: string } | undefined {
-  return inspection && { kinds: inspection.facts.kinds, label: inspection.facts.verb === 'Type' ? '' : inspection.facts.label };
+export function actionOf(inspection: Inspection | undefined): { kinds: string[], label: string, presses?: string } | undefined {
+  return inspection && { kinds: inspection.facts.kinds, label: inspection.facts.verb === 'Type' ? '' : inspection.facts.label, presses: inspection.facts.presses };
 }
 
 // Two inspections of the same action on an unchanged page give the same string.

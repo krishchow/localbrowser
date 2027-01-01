@@ -167,7 +167,10 @@ export class ControlChannel {
             allowSession: params.allowSession === true,
             timeoutSeconds: Number(params.timeoutSeconds) || 120,
             kind: params.kind === 'review' ? 'review' : 'approval',
-            summary: String(params.summary ?? '').slice(0, 4000),
+            // A runbook has up to 20 steps, and the user must see each one they approve.
+            summary: String(params.summary ?? '').slice(0, params.tool === 'session_runbook' ? 20_000 : 4000),
+            source: String(params.source ?? '').slice(0, 500),
+            explain: String(params.explain ?? '').slice(0, 300),
             evidence: evidenceOf(params.evidence),
           });
         } finally {

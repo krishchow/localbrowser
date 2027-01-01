@@ -5,18 +5,23 @@ import { actionOf, capture, closeUp, fingerprint, inTime, inspectAction, reasons
 import { ChangeTracker, describeStep } from './changes.ts';
 import { summarizeArgs } from './audit.ts';
 import { outline, visiblePart } from './outline.ts';
-import { decide, siteOf } from './policy.ts';
+import { asksAlways, decide, siteOf } from './policy.ts';
+import { readAround } from './around.ts';
+import { Runbook, marksMean, parseSteps, stepLine, whyAsk } from './runbook.ts';
 
+import type { Around } from './around.ts';
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { ActionFacts, Evidence, Inspection } from './action.ts';
 import type { Analyst } from './analysis.ts';
 import type { ApprovalRequest, ApprovalResult, Approvals } from './approvals.ts';
-import type { AuditLog } from './audit.ts';
+import type { AuditEvent, AuditLog } from './audit.ts';
 import type { ClientPrompt } from './clientPrompt.ts';
 import type { PolicyStatus } from './livePolicy.ts';
 import type { Mark } from './outline.ts';
-import type { Policy, Role } from './policy.ts';
-import type { Reviewer } from './reviewer.ts';
+import type { Effect, Policy, Role } from './policy.ts';
+import type { Reviewer, Verdict } from './reviewer.ts';
+import type { RunbookStep, Why } from './runbook.ts';
+import type { RunbookRepo } from './runbookRepo.ts';
 import type { Session, SessionRegistry } from './sessions.ts';
 import type { Tasks } from './tasks.ts';
 
@@ -92,6 +97,58 @@ const SESSION_TOOLS: Tool[] = [
   },
 ];
 
+// Callers only: the agent's own work is always signed off one action at a time.
+const RUNBOOK_TOOLS: Tool[] = [
+  {
+    name: 'runbook_list',
+    description: 'List the user\'s runbooks: files with the steps of a recurring job. Look here before you write steps yourself.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+    annotations: { readOnlyHint: true },
+  },
+  {
+    name: 'session_runbook',
+    description: 'Ask the user to approve a list of steps once, before you start. Name one of their runbooks (runbook_list), or write the steps. A step marked auto can then run without asking them again; one marked ask always asks. In your own steps, say in plain words what each commits, with the exact names and values, because the action is later checked against that text, and mark anything hard to undo as ask. Some buttons, such as Save and Delete, always ask, whatever the mark. Write one step for every button press that commits something, a confirmation included. Approval also lets this session use the sites the steps name. The call waits up to ten minutes. Then call session_step before each step. An approved runbook replaces the session\'s earlier one.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        session: { type: 'string', description: 'Session id from session_open.' },
+        runbook: { type: 'string', description: 'The name of a runbook from runbook_list. Leave out steps then.' },
+        values: { type: 'object', additionalProperties: { type: 'string' }, description: 'What to fill in where a step says {name}.' },
+        steps: {
+          type: 'array',
+          minItems: 1,
+          maxItems: 20,
+          items: {
+            type: 'object',
+            properties: {
+              site: { type: 'string', description: 'The host name the step happens on, e.g. "admin.example.com".' },
+              does: { type: 'string', maxLength: 500, description: 'What the step does, with names and values in quotes, e.g. Add "jo@example.com" to the "Billing" group as "Viewer" and press Invite.' },
+              approval: { type: 'string', enum: ['auto', 'ask'], description: 'auto: runs without a prompt when the reviewer finds that it matches. ask, the default: the user is asked.' },
+            },
+            required: ['site', 'does'],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ['session'],
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'session_step',
+    description: 'Say which step of the approved runbook you are starting. The next action on its site that is held for a sign-off is checked against the step. session_review always asks the user, and uses an auto step too. If the step is marked auto and matches, it runs without a prompt; otherwise the user is asked as usual. Either way an auto step is then used. In a step marked ask the user is asked at every click until you start the next step, so click only what it needs. They are also asked at every click on its site while it is still to come and no step is started, so call this before each step; session_review is not needed. Steps go in order: starting one gives up any before it.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        session: { type: 'string', description: 'Session id from session_open.' },
+        step: { type: 'integer', minimum: 1, description: 'The step\'s number in the runbook.' },
+      },
+      required: ['session', 'step'],
+      additionalProperties: false,
+    },
+  },
+];
+
 // Offered to callers when an agent host is configured. The agent itself never sees these.
 const TASK_TOOLS: Tool[] = [
   {
@@ -148,6 +205,8 @@ export type ToolboxOptions = {
   analyst?: Analyst;
   // Absent when no review command is configured.
   reviewer?: Reviewer;
+  // Reads the repository that policy.runbooks names.
+  runbooks?: RunbookRepo;
   // Absent when no agent host is configured: the task_* tools are then not offered.
   tasks?: Tasks;
 };
@@ -156,6 +215,7 @@ export class Toolbox {
   private _options: ToolboxOptions;
   private _browserTools = new Map<string, Tool>();
   private _trackers = new WeakMap<Session, ChangeTracker>();
+  private _runbooks = new WeakMap<Session, Runbook>();
 
   constructor(options: ToolboxOptions) {
     this._options = options;
@@ -171,7 +231,7 @@ export class Toolbox {
     // The agent's browser session comes from its own session id, so it sees the plain Playwright tools.
     if (role === 'agent')
       return [REVIEW_TOOL, ...browserTools];
-    return [...SESSION_TOOLS, ...(this._options.tasks ? TASK_TOOLS : []), withSessionArgument(REVIEW_TOOL), ...browserTools.map(withSessionArgument)];
+    return [...SESSION_TOOLS, ...RUNBOOK_TOOLS, ...(this._options.tasks ? TASK_TOOLS : []), withSessionArgument(REVIEW_TOOL), ...browserTools.map(withSessionArgument)];
   }
 
   // `client` puts a form to the user of the MCP client that made this call, when it can show one.
@@ -190,7 +250,9 @@ export class Toolbox {
         audit.record({ role, tool: name, args: summarizeArgs(args), ok: true, ms: Date.now() - started });
         return result;
       }
-      if (role !== 'caller' || !SESSION_TOOLS.some(tool => tool.name === name))
+      if (role === 'caller' && name === 'session_runbook')
+        return await this._proposeRunbook(args, started, prompt);
+      if (role !== 'caller' || ![...SESSION_TOOLS, ...RUNBOOK_TOOLS].some(tool => tool.name === name))
         throw new Refused(`Unknown tool "${name}" for this token.`);
       const result = await this._callSessionTool(name, args, prompt);
       audit.record({ role, tool: name, args: summarizeArgs(args), ok: true, ms: Date.now() - started });
@@ -227,6 +289,17 @@ export class Toolbox {
         return textResult(JSON.stringify({ waiting: this._options.approvals.list() }, null, 2));
       case 'session_check':
         return textResult(JSON.stringify(await this._check(sessions.get(String(args.session ?? '')), String(args.target ?? '')), null, 2));
+      case 'runbook_list': {
+        const { runbooks } = this._options.policy;
+        return textResult(JSON.stringify(runbooks && this._options.runbooks ? await this._options.runbooks.list(runbooks)
+          : { runbooks: [], note: 'The policy file names no runbook repository. You can write the steps yourself in session_runbook.' }, null, 2));
+      }
+      case 'session_step': {
+        const runbook = this._runbooks.get(sessions.get(String(args.session ?? '')));
+        if (!runbook)
+          throw new Refused('This session has no approved runbook. Call session_runbook first.');
+        return textResult(`Started: ${stepLine(runbook.start(Number(args.step)))}`);
+      }
       case 'session_show':
       case 'session_hide':
         await sessions.setVisible(String(args.session ?? ''), name === 'session_show');
@@ -245,6 +318,8 @@ export class Toolbox {
     if (!inspection)
       throw new Refused('There is no such element on the page. Take a new snapshot.');
     const { effect, rule } = decide(this._options.policy, { role: 'caller', tool: 'browser_click', readOnly: false, url, action: actionOf(inspection) });
+    if (effect !== 'deny' && this._asksHere(session, 'caller', url, 'browser_click', {}, inspection.facts))
+      return { label: inspection.facts.label, effect: 'review', rule: 'ask_step', policy: this._options.policyStatus?.() };
     const granted = effect === 'ask' && session.approvedSites.has(siteOf(url));
     return { label: inspection.facts.label, effect: granted ? 'allow' : effect, rule, policy: this._options.policyStatus?.() };
   }
@@ -280,7 +355,7 @@ export class Toolbox {
     const before = await this._gate(session, role, name, readOnly, url, { inspection, args: forwarded }, client);
     if (before.refusal) {
       await tracker?.after(undefined, what, 'refused', false);
-      audit.record({ ...base, decision: before.decision, rule: before.rule, ok: false, error: before.refusal, ms: Date.now() - started });
+      audit.record({ ...base, decision: before.decision, rule: before.rule, review: before.review, ok: false, error: before.refusal, ms: Date.now() - started });
       return errorResult(before.refusal);
     }
 
@@ -306,8 +381,86 @@ export class Toolbox {
         return errorResult(message);
       }
     }
-    audit.record({ ...base, decision: before.decision, rule: before.rule, ok: !result.isError, ms: Date.now() - started });
+    audit.record({ ...base, decision: before.decision, rule: before.rule, review: before.review, ok: !result.isError, ms: Date.now() - started });
     return result;
+  }
+
+  private async _proposeRunbook(args: Record<string, unknown>, started: number, client?: ClientPrompt): Promise<CallToolResult> {
+    const session = this._options.sessions.get(String(args.session ?? ''));
+    session.lastUsedAt = Date.now();
+    const { runbooks } = this._options.policy;
+    const named = typeof args.runbook === 'string' && args.runbook ? args.runbook : undefined;
+    if (named ? args.steps !== undefined : args.steps === undefined)
+      throw new Refused('Give either the name of a runbook or the steps.');
+    if (named && !(runbooks && this._options.runbooks))
+      throw new Refused('The policy file names no runbook repository.');
+    const file = named ? await this._options.runbooks!.load(runbooks!, named) : undefined;
+    const steps = parseSteps(file ? file.steps : args.steps, args.values);
+    if (!this._options.reviewer && steps.some(step => step.approval === 'auto'))
+      throw new Refused('Steps marked auto need a reviewer, and none is set in the policy file. Go on without a runbook: the user is asked at each step.');
+    const autoSteps = this._autoSteps();
+    const lines = steps.map(stepLine);
+    const source = file ? `“${file.title}”, ${file.name} from ${file.source}` : 'Written by the client';
+    const sites = [...new Set(steps.map(step => step.site))];
+    const result = await this._ask(session, [], {
+      sessionId: session.id,
+      sessionName: session.name,
+      role: 'caller',
+      tool: 'session_runbook',
+      site: sites.join(', '),
+      url: '',
+      allowSession: false,
+      kind: 'review',
+      summary: lines.join('\n'),
+      source,
+      explain: marksMean(autoSteps),
+      client,
+      timeoutSeconds: this._options.policy.review_timeout_seconds,
+    });
+    const decision = result.answer !== 'deny' ? 'approved' : result.byUser ? 'rejected' : result.timedOut ? 'timed_out' : 'not_possible';
+    if (decision === 'approved') {
+      this._runbooks.set(session, new Runbook(steps, autoSteps));
+      sites.forEach(site => session.approvedSites.add(site));
+    }
+    this._options.audit.record({ role: 'caller', tool: 'session_runbook', session: session.id, args: { source, steps: lines }, decision, ok: true, ms: Date.now() - started });
+    const guidance = decision === 'approved' ? 'The user approved these steps. Call session_step before each one and do exactly what it says.'
+      : decision === 'rejected' ? 'The user rejected this runbook. Do not carry out its steps.'
+        : `The runbook is not approved: ${result.reason}. Do not carry out its steps.`;
+    return textResult(JSON.stringify({ decision, steps: lines, note: result.note ?? '', guidance }));
+  }
+
+  private _autoSteps(): boolean {
+    return this._options.policy.reviewer?.auto_steps === true;
+  }
+
+  // The step the client has started, if it is for this page.
+  private _step(session: Session, role: Role, url: string): RunbookStep | undefined {
+    return role === 'caller' ? this._runbooks.get(session)?.currentFor(url) : undefined;
+  }
+
+  // In an ask step every click asks, also one that the policy would let through, because some pages save on a switch or a
+  // list. Typing, and a click that only puts the cursor in a text field, do not.
+  private _asksHere(session: Session, role: Role, url: string, tool: string, args: Record<string, unknown>, facts: ActionFacts | undefined): boolean {
+    if (role !== 'caller' || !this._runbooks.get(session)?.asksAt(url))
+      return false;
+    if (tool === 'browser_fill_form')
+      return !Array.isArray(args.fields) || args.fields.some(field => field?.type !== 'textbox');
+    if (!facts)
+      return ['browser_select_option', 'browser_drag', 'browser_drop'].includes(tool);
+    const { tag = '', type = '' } = facts.target ?? {};
+    const textField = tag === 'textarea' || tag === 'input' && !['checkbox', 'radio', 'button', 'submit', 'reset', 'image', 'file', 'range', 'color'].includes(type);
+    return facts.verb !== 'Type' && !(textField && /click$/i.test(facts.verb) && !facts.kinds.length);
+  }
+
+  // Uses an auto step up. Undefined when it covers the action; otherwise why the user must be asked.
+  private async _spend(session: Session, step: RunbookStep, recorded: Pick<Evidence, 'trail' | 'reviewer'>, act: { facts?: ActionFacts, rule?: number | string, around?: Around }, unchanged: () => Promise<boolean>): Promise<Why | undefined> {
+    const about = `Step ${step.n} of your runbook (“${step.does}”)`;
+    if (step.approval === 'ask')
+      return { code: 'ask_step', text: `${about} is marked to ask you.` };
+    const runbook = this._runbooks.get(session);
+    const fresh = runbook?.use(step);
+    const why = !fresh ? { code: 'step_used', text: 'another action used it' } : whyAsk(step, recorded, { ...act, autoSteps: this._autoSteps() && runbook!.autoSteps }) ?? (await unchanged() ? undefined : { code: 'page_changed', text: 'the page changed during the check' });
+    return why && { code: why.code, text: `${about} did not cover it: ${why.text}.` };
   }
 
   private async _review(role: Role, args: Record<string, unknown>, meta: Record<string, unknown>, started: number, client?: ClientPrompt): Promise<CallToolResult> {
@@ -317,12 +470,14 @@ export class Toolbox {
     if (!summary)
       throw new Refused('session_review needs a summary of the change.');
     const url = session.currentPage?.url() ?? 'about:blank';
-    const { state, refused, ...recorded } = await this._recorded(session, url, summary);
+    const step = this._step(session, role, url);
+    const { state, refused, ...recorded } = await this._recorded(session, url, summary, undefined, step);
     if (refused) {
-      this._options.audit.record({ role, tool: REVIEW_TOOL.name, session: session.id, site: siteOf(url), url, args: { summary }, decision: 'reviewer said no', ok: true, ms: Date.now() - started });
+      this._options.audit.record({ role, tool: REVIEW_TOOL.name, session: session.id, site: siteOf(url), url, args: { summary }, decision: 'reviewer said no', review: { verdict: 'no', covered: false }, ok: true, ms: Date.now() - started });
       return textResult(JSON.stringify({ decision: 'rejected', note: refused, guidance: 'The automatic reviewer said no, so the user was not asked. Do not go ahead. Fix what it names, or tell the user.' }));
     }
-    const shown = await this._evidence(session, undefined, [], undefined);
+    const ask = step && await this._spend(session, step, recorded, {}, () => this._unchanged(session, url, state));
+    const shown = await this._evidence(session, undefined, ask ? [ask.text] : [], undefined);
     const result = await this._ask(session, shown.marks, {
       sessionId: session.id,
       sessionName: session.name,
@@ -339,9 +494,9 @@ export class Toolbox {
       client,
       timeoutSeconds: this._options.policy.review_timeout_seconds,
     });
-    const stale = result.answer !== 'deny' && ((session.currentPage?.url() ?? 'about:blank') !== url || (await this._tracker(session).trail(session.currentPage)).state !== state);
+    const stale = result.answer !== 'deny' && !await this._unchanged(session, url, state);
     const decision = stale ? 'void' : result.answer !== 'deny' ? 'approved' : result.timedOut ? 'timed_out' : 'rejected';
-    this._options.audit.record({ role, tool: REVIEW_TOOL.name, session: session.id, site: siteOf(url), url, args: { summary }, decision, ok: true, ms: Date.now() - started });
+    this._options.audit.record({ role, tool: REVIEW_TOOL.name, session: session.id, site: siteOf(url), url, args: { summary }, decision, review: reviewOf(recorded.reviewer, step, ask), ok: true, ms: Date.now() - started });
     const guidance = decision === 'approved'
       ? 'The user approved this change. Go ahead with exactly what you described.'
       : decision === 'void'
@@ -350,6 +505,10 @@ export class Toolbox {
         ? 'The user rejected this change. Do not go ahead with it.'
         : `Nobody answered. Do not go ahead; ${result.reason}.`;
     return textResult(JSON.stringify({ decision, note: result.note ?? '', guidance }));
+  }
+
+  private async _unchanged(session: Session, url: string, state: string | undefined): Promise<boolean> {
+    return (session.currentPage?.url() ?? 'about:blank') === url && (await this._tracker(session).trail(session.currentPage)).state === state;
   }
 
   private _agentSession(meta: Record<string, unknown>): Session {
@@ -366,7 +525,12 @@ export class Toolbox {
     if (site === 'about:blank')
       return { decision: 'allow' };
     const policy = this._options.policy;
-    const { effect, rule } = decide(policy, { role, tool, readOnly, url, action: actionOf(act?.inspection) });
+    let { effect, rule }: { effect: Effect, rule: number | string } = decide(policy, { role, tool, readOnly, url, action: actionOf(act?.inspection) });
+    if (effect !== 'deny' && act && !readOnly && this._asksHere(session, role, url, tool, act.args, act.inspection?.facts)) {
+      if (act.inspection)
+        return await this._holdForReview(policy, session, role, tool, url, rule === 'always_ask' ? rule : 'ask_step', act.inspection, act.args, client);
+      [effect, rule] = ['ask-always', 'ask_step'];
+    }
     if (effect === 'allow')
       return { decision: 'allow', rule };
     if (effect === 'deny')
@@ -402,13 +566,24 @@ export class Toolbox {
   // The policy wants the user's sign-off on this one action. The call waits; the user sees what
   // the gateway read from the page next to the page itself; and the approval only counts if the
   // page is still as they saw it.
-  private async _holdForReview(policy: Policy, session: Session, role: Role, tool: string, url: string, rule: number | string, inspection: Inspection, args: Record<string, unknown>, client?: ClientPrompt): Promise<Gate> {
+  private async _holdForReview(policy: Policy, session: Session, role: Role, tool: string, url: string, held: number | string, inspection: Inspection, args: Record<string, unknown>, client?: ClientPrompt): Promise<Gate> {
     const { facts } = inspection;
+    // A page where the policy asks each time is never covered by a step.
+    const rule = held !== 'always_ask' && held !== 'ask_step' && this._step(session, role, url)?.approval === 'auto' && asksAlways(policy, { role, tool, readOnly: false, url, action: actionOf(inspection) }) ? 'ask_always_page' : held;
     const matched = typeof rule === 'number' ? policy.rules[rule - 1] : undefined;
-    const { state, refused, ...recorded } = await this._recorded(session, url, claimOf(args), facts);
+    const step = this._step(session, role, url);
+    // Page text goes to the reviewer only where its yes could count.
+    const near = step?.approval === 'auto' && rule !== 'always_ask' && rule !== 'ask_always_page' ? await readAround(inspection.locator) : undefined;
+    const { state, refused, ...recorded } = await this._recorded(session, url, claimOf(args), facts, step, near?.around);
     if (refused)
-      return { decision: 'reviewer said no', rule, refusal: `The automatic reviewer said no to this action (${facts.verb}${facts.label ? ` “${facts.label}”` : ''}): ${refused} It was not run and the user was not asked. Fix what it names, or tell the user; do not reach the same result another way.` };
-    const shown = await this._evidence(session, inspection, reasonsFor(facts, matched), claimOf(args));
+      return { decision: 'reviewer said no', rule, review: { verdict: 'no', covered: false }, refusal: `The automatic reviewer said no to this action (${facts.verb}${facts.label ? ` “${facts.label}”` : ''}): ${refused} It was not run and the user was not asked. Fix what it names, or tell the user; do not reach the same result another way.` };
+    const asSeen = async () => fingerprint((await inspectAction(session.currentPage, tool, args))?.facts) === fingerprint(facts) && await this._unchanged(session, url, state);
+    const ask = step && await this._spend(session, step, recorded, { facts, rule, around: near?.around }, async () => await asSeen() && await near!.same());
+    const review = reviewOf(recorded.reviewer, step, ask);
+    // Approved beforehand: nobody is asked.
+    if (step && !ask)
+      return { decision: `allow (runbook step ${step.n})`, rule, review, reviewed: `Step ${step.n} of the approved runbook covered this action, so the user was not asked. The step is now used.` };
+    const shown = await this._evidence(session, inspection, [...ask ? [ask.text] : held === 'ask_step' ? ['Your runbook has a step here that is marked to ask you, and the client has not said which step this is.'] : [], ...reasonsFor(facts, matched), ...rule === 'always_ask' ? [`Your policy always asks about a button labelled “${facts.presses ?? facts.label}”.`] : []], claimOf(args));
     const result = await this._ask(session, shown.marks, {
       sessionId: session.id,
       sessionName: session.name,
@@ -427,14 +602,12 @@ export class Toolbox {
     const what = `${facts.verb}${facts.label ? ` “${facts.label}”` : ''}`;
     const note = result.note ? ` Their note: ${result.note}` : '';
     if (result.answer === 'deny' && result.byUser)
-      return { decision: 'review rejected', rule, refusal: `The user looked at the page and rejected this action (${what}). It was not run.${note} Do not retry it or reach the same result another way.` };
+      return { decision: 'review rejected', rule, review, refusal: `The user looked at the page and rejected this action (${what}). It was not run.${note} Do not retry it or reach the same result another way.` };
     if (result.answer === 'deny')
-      return { decision: result.timedOut ? 'review timed out' : 'review not possible', rule, refusal: `This action (${what}) needs the user's sign-off, and ${result.reason}. It was not run. Leave it until the user is there to answer.` };
-    const now = await inspectAction(session.currentPage, tool, args);
-    const { state: stateNow } = await this._tracker(session).trail(session.currentPage);
-    if ((session.currentPage?.url() ?? 'about:blank') !== url || fingerprint(now?.facts) !== fingerprint(facts) || stateNow !== state)
-      return { decision: 'review void (page changed)', rule, refusal: `The user approved this action (${what}), but the page changed while they were looking: its address, the target or a value in a field. It was not run.${note} Take a new snapshot and try again; they will be asked about the page as it is now.` };
-    return { decision: 'allow (reviewed)', rule, reviewed: `The user reviewed this action against the page and approved it.${note}` };
+      return { decision: result.timedOut ? 'review timed out' : 'review not possible', rule, review, refusal: `This action (${what}) needs the user's sign-off, and ${result.reason}. It was not run. Leave it until the user is there to answer.` };
+    if (!await asSeen())
+      return { decision: 'review void (page changed)', rule, review, refusal: `The user approved this action (${what}), but the page changed while they were looking: its address, the target or a value in a field. It was not run.${note} Take a new snapshot and try again; they will be asked about the page as it is now.` };
+    return { decision: 'allow (reviewed)', rule, review, reviewed: `The user reviewed this action against the page and approved it.${note}` };
   }
 
   // An action can land on a site nobody has approved yet. Nothing is recorded from one.
@@ -446,11 +619,15 @@ export class Toolbox {
 
   // What the gateway saw happen, and a second opinion on it when a model is configured. This
   // comes before the window is brought forward, because the model can take a while.
-  private async _recorded(session: Session, url: string, claim: string | undefined, facts?: ActionFacts): Promise<Pick<Evidence, 'trail' | 'analysis' | 'reviewer'> & { state?: string, refused?: string }> {
+  private async _recorded(session: Session, url: string, claim: string | undefined, facts?: ActionFacts, step?: RunbookStep, around?: Around): Promise<Pick<Evidence, 'trail' | 'analysis' | 'reviewer'> & { state?: string, refused?: string }> {
     const { state, ...trail } = await this._tracker(session).trail(session.currentPage);
     const input = { claim, facts, changes: trail.changes, steps: trail.steps, url };
-    const verdict = await this._options.reviewer?.({ ...input, task: session.name, openedAt: session.createdAt });
-    if (verdict && 'verdict' in verdict && verdict.verdict === 'no' && this._options.policy.reviewer?.on_no !== 'ask')
+    // For a runbook step the reviewer gets the words the user approved. With the page around the
+    // button it is the check that can stand in for the user; without, an opinion for the prompt.
+    const forStep = !step ? {} : around && !('missing' in around) ? { step: { does: step.does, around } } : { claim: step.does };
+    const verdict = await this._options.reviewer?.({ ...input, ...forStep, task: session.name, openedAt: session.createdAt });
+    // A no to a runbook step goes to the user, whatever on_no says: they approved the step.
+    if (!step && verdict && 'verdict' in verdict && verdict.verdict === 'no' && this._options.policy.reviewer?.on_no !== 'ask')
       return { state, trail, refused: verdict.reason };
     // What it said is shown where the second opinion goes, and the person decides.
     const analysis: Evidence['analysis'] = !verdict ? await this._options.analyst?.(input)
@@ -498,7 +675,12 @@ export class Toolbox {
   }
 }
 
-type Gate = { decision: string, rule?: number | string, refusal?: string, reviewed?: string };
+type Gate = { decision: string, rule?: number | string, refusal?: string, reviewed?: string, review?: AuditEvent['review'] };
+
+// For the audit log. Undefined when no reviewer is set.
+function reviewOf(reviewer: Verdict | undefined, step: RunbookStep | undefined, ask: Why | undefined): AuditEvent['review'] {
+  return reviewer && { verdict: 'verdict' in reviewer ? reviewer.verdict : 'none', ...step && { step: step.n, mark: step.approval }, covered: !!step && !ask, ...step?.approval === 'auto' && ask && { why: ask.code } };
+}
 
 // How the client itself describes the element. Shown to the user as a claim, never as a fact.
 function claimOf(args: Record<string, unknown>): string | undefined {

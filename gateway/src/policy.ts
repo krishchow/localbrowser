@@ -10,8 +10,10 @@ import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 
 import { ACTION_KINDS } from './action.ts';
+import { validateRunbooks } from './runbookRepo.ts';
 
 import type { ReviewerConfig } from './reviewer.ts';
+import type { RunbooksConfig } from './runbookRepo.ts';
 
 export type Role = 'caller' | 'agent';
 export type Effect = 'allow' | 'ask' | 'ask-always' | 'review' | 'deny';
@@ -42,10 +44,18 @@ export type Policy = {
   step_pictures: boolean;
   // A command that answers yes or no before a sign-off is asked for. Absent: none.
   reviewer?: ReviewerConfig;
+  // The repository with runbook files. Absent: the client writes the steps itself.
+  runbooks?: RunbooksConfig;
+  // Labels that are signed off every time, whatever the rules, a session grant or a runbook say.
+  // Only a deny rule goes before it. Regular expressions, case-insensitive.
+  always_ask: string[];
   rules: Rule[];
 };
 
-export type Decision = { effect: Effect, rule: number | 'default' };
+// Among the first four words, so "Bulk delete" too, and with an icon font's name before it ("delete_forever Delete").
+export const ALWAYS_ASK_LABELS = '^(\\S+\\s+){0,3}[^a-z\\s]*(save|delete|remove)(?![a-z])';
+
+export type Decision = { effect: Effect, rule: number | 'default' | 'always_ask' };
 
 // A button whose label starts with one of these commits something even when it is not in a form.
 export const COMMIT_LABELS = '^(send|delete|remove|pay|buy|purchase|place (my |your |the )?order|order now|confirm|publish|post|transfer|unsubscribe|book now|donate|submit|check ?out)\\b';
@@ -63,6 +73,7 @@ export const DEFAULT_POLICY: Policy = {
   review_timeout_seconds: 600,
   prompt_in_client: true,
   step_pictures: true,
+  always_ask: [ALWAYS_ASK_LABELS],
   rules: [
     // Arbitrary script in a signed-in page can do anything the page can.
     { tools: ['code'], effect: 'deny' },
@@ -105,6 +116,9 @@ export function loadPolicy(path: string | undefined): Policy {
   } catch (error: any) {
     if (error.code === 'ENOENT')
       return DEFAULT_POLICY;
+    // Not the defaults: a mistyped path would drop the user's own rules without a word.
+    if (error.code === 'EISDIR')
+      throw new Error(`policy: ${path} is a folder. Docker makes one when the policy file is missing. Remove it and copy policy.example.yaml there.`);
     throw error;
   }
   if (!text.trim())
@@ -123,6 +137,8 @@ export function validatePolicy(raw: any): Policy {
     prompt_in_client: raw.prompt_in_client ?? DEFAULT_POLICY.prompt_in_client,
     step_pictures: raw.step_pictures ?? DEFAULT_POLICY.step_pictures,
     reviewer: validateReviewer(raw.reviewer),
+    runbooks: validateRunbooks(raw.runbooks),
+    always_ask: raw.always_ask ?? DEFAULT_POLICY.always_ask,
     // Leaving the rules out must not switch them off. An empty list does.
     rules: raw.rules ?? DEFAULT_POLICY.rules,
   };
@@ -132,6 +148,9 @@ export function validatePolicy(raw: any): Policy {
     throw new Error('policy: prompt_in_client must be true or false');
   if (typeof policy.step_pictures !== 'boolean')
     throw new Error('policy: step_pictures must be true or false');
+  if (!Array.isArray(policy.always_ask) || !policy.always_ask.every(pattern => typeof pattern === 'string' && pattern))
+    throw new Error('policy: always_ask must be a list of label patterns');
+  policy.always_ask.forEach(pattern => new RegExp(pattern));
   if (!Array.isArray(policy.rules))
     throw new Error('policy: rules must be a list');
   policy.rules.forEach((rule, index) => {
@@ -153,19 +172,37 @@ export function validatePolicy(raw: any): Policy {
 function validateReviewer(raw: any): ReviewerConfig | undefined {
   if (raw === undefined || raw === null)
     return undefined;
-  const { command = '', timeout_seconds = 60, on_no = 'stop', ...others } = typeof raw === 'object' ? raw : { invalid: raw };
+  const { command = '', timeout_seconds = 60, on_no = 'stop', auto_steps = false, ...others } = typeof raw === 'object' ? raw : { invalid: raw };
   if (Object.keys(others).length)
-    throw new Error(`policy: reviewer takes command, timeout_seconds and on_no, not ${Object.keys(others).join(', ')}`);
+    throw new Error(`policy: reviewer takes command, timeout_seconds, on_no and auto_steps, not ${Object.keys(others).join(', ')}`);
   if (typeof command !== 'string')
     throw new Error('policy: reviewer.command must be text');
   if (typeof timeout_seconds !== 'number' || !(timeout_seconds > 0 && timeout_seconds <= 300))
     throw new Error('policy: reviewer.timeout_seconds must be a number up to 300');
   if (on_no !== 'stop' && on_no !== 'ask')
     throw new Error('policy: reviewer.on_no must be stop or ask');
-  return command.trim() ? { command: command.trim(), timeout_seconds, on_no } : undefined;
+  if (typeof auto_steps !== 'boolean')
+    throw new Error('policy: reviewer.auto_steps must be true or false');
+  return command.trim() ? { command: command.trim(), timeout_seconds, on_no, ...(auto_steps ? { auto_steps } : {}) } : undefined;
 }
 
-export function decide(policy: Policy, call: { role: Role, tool: string, readOnly: boolean, url: string, action?: { kinds: string[], label: string } }): Decision {
+type Call = { role: Role, tool: string, readOnly: boolean, url: string, action?: { kinds: string[], label: string, presses?: string } };
+
+// Also without what comes before the first letter: "3 Delete", or an icon.
+const labelMatches = (patterns: string[], action: Call['action']) => [action?.label, action?.presses].some(label => label
+  && patterns.some(pattern => [label, label.replace(/^[^\p{L}]+/u, '')].some(text => text && new RegExp(pattern, 'i').test(text))));
+
+// Whether the page is one where the policy asks each time, whatever rule came first.
+export const asksAlways = (policy: Policy, call: Call) => decideByRules({ ...policy, default: 'allow', rules: policy.rules.filter(rule => rule.effect === 'ask-always') }, call).effect === 'ask-always';
+
+export function decide(policy: Policy, call: Call): Decision {
+  const decision = decideByRules(policy, call);
+  if (decision.effect !== 'deny' && labelMatches(policy.always_ask, call.action))
+    return { effect: 'review', rule: 'always_ask' };
+  return decision;
+}
+
+function decideByRules(policy: Policy, call: Call): Decision {
   const cls = toolClass(call.tool, call.readOnly);
   const site = siteOf(call.url);
   for (const [index, rule] of policy.rules.entries()) {
@@ -180,7 +217,7 @@ export function decide(policy: Policy, call: { role: Role, tool: string, readOnl
     // Without a reading of the page there is nothing for these two to match.
     if (rule.actions && !rule.actions.some(kind => call.action?.kinds.includes(kind)))
       continue;
-    if (rule.targets && !(call.action?.label && rule.targets.some(pattern => new RegExp(pattern, 'i').test(call.action!.label))))
+    if (rule.targets && !labelMatches(rule.targets, call.action))
       continue;
     return { effect: rule.effect, rule: index + 1 };
   }

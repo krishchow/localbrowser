@@ -15,8 +15,9 @@ import type { ElementHandle, Frame, Page } from 'playwright';
 import type { ActionFacts, Screenshot } from './action.ts';
 import type { Mark } from './outline.ts';
 
-export type Field = { name: string, type: string, value: string, digest: string };
-export type Change = { field: string, kind: 'changed' | 'added' | 'removed', before?: string, after?: string };
+// section: the titled part of the page the field is in, such as the list that "URIs 3" belongs to.
+export type Field = { name: string, type: string, value: string, digest: string, section?: string };
+export type Change = { field: string, section?: string, kind: 'changed' | 'added' | 'removed', before?: string, after?: string };
 // incomplete: a part of the page could not be read, or it has more fields than are compared.
 export type ChangeSet = { changes: Change[], unchanged: number, incomplete: boolean };
 export type Step = { n: number, what: string, outcome: 'ran' | 'failed' | 'refused', changes: Change[], picture?: Screenshot };
@@ -46,6 +47,23 @@ function readFields([limit, withElements]: [number, boolean]): { born: number, f
     b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
     return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
   };
+  // The two nearest titles above the field, the wider one first.
+  const sectionOf = (el: Element) => {
+    const titles: string[] = [];
+    for (let box = el.parentElement; box && box !== document.body && titles.length < 2; box = box.parentElement) {
+      const by = clean(box.getAttribute('aria-labelledby')).split(' ').map(id => id && document.getElementById(id)?.innerText).join(' ');
+      const title = Array.from(box.children).filter(child => /^(h[1-6]|legend)$/i.test(child.tagName) && child.compareDocumentPosition(el) & 4).at(-1) as HTMLElement | undefined;
+      const named = cut(clean(/^(label|button|a)$/i.test(box.tagName) ? '' : clean(box.getAttribute('aria-label')) || clean(by) || clean(title?.innerText)), 80);
+      if (named && !titles.includes(named))
+        titles.unshift(named);
+    }
+    return titles.join(' > ');
+  };
+  // A label around a select holds the text of its options too.
+  const labelOf = (el: any) => {
+    const label = el.labels?.[0]?.innerText ?? '';
+    return clean(el.tagName === 'SELECT' && el.labels?.[0]?.contains(el) ? label.replace(el.innerText, ' ') : label);
+  };
   const fields: Field[] = [];
   const elements: Element[] = [];
   let over = false;
@@ -67,7 +85,7 @@ function readFields([limit, withElements]: [number, boolean]): { born: number, f
         return;
       }
       const named = clean(el.getAttribute('name'));
-      const label = clean(el.getAttribute('aria-label')) || clean(input.labels?.[0]?.innerText) || clean(el.getAttribute('placeholder')) || named || clean(el.id) || type;
+      const label = clean(el.getAttribute('aria-label')) || labelOf(el) || clean(el.getAttribute('placeholder')) || named || clean(el.id) || type;
       const autocomplete = clean(el.getAttribute('autocomplete')).toLowerCase();
       const secret = type === 'password' || /^cc-|password|one-time-code/.test(autocomplete) || /card.?(number|num|no)\b|cvv|cvc|pass(word|wd)|ssn|otp/i.test(named);
       const toggle = type === 'checkbox' || type === 'radio';
@@ -80,6 +98,7 @@ function readFields([limit, withElements]: [number, boolean]): { born: number, f
         type,
         value: secret && value ? `not shown (${value.length} characters)` : cut(value, 300),
         digest: digest(value),
+        section: sectionOf(el),
       });
       elements.push(el);
     }
@@ -140,6 +159,7 @@ export function diffFields(before: Field[], after: Field[], found?: (field: Fiel
           found?.(now, old ? 'changed' : 'added');
         changes.push({
           field: (now ?? old).name,
+          ...((now ?? old).section ? { section: (now ?? old).section } : {}),
           kind: old && now ? 'changed' : now ? 'added' : 'removed',
           ...(old ? { before: old.value } : {}),
           ...(now ? { after: now.value } : {}),
@@ -169,8 +189,9 @@ export function diffFields(before: Field[], after: Field[], found?: (field: Fiel
 
 export function describeChange(change: Change): string {
   const show = (value: string | undefined) => value || 'empty';
-  return change.kind === 'changed' ? `Changed ${change.field}: ${show(change.before)} → ${show(change.after)}`
-    : `${change.kind === 'added' ? 'Added' : 'Removed'} ${change.field}: ${show(change.kind === 'added' ? change.after : change.before)}`;
+  const field = `${change.field}${change.section ? ` (${change.section})` : ''}`;
+  return change.kind === 'changed' ? `Changed ${field}: ${show(change.before)} → ${show(change.after)}`
+    : `${change.kind === 'added' ? 'Added' : 'Removed'} ${field}: ${show(change.kind === 'added' ? change.after : change.before)}`;
 }
 
 export function describeStep(tool: string, facts: ActionFacts | undefined, args: Record<string, unknown>): string {

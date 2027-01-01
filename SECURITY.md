@@ -13,7 +13,8 @@ to make automated traffic look human.
 - **No evasion.** No stealth, fingerprint changes, proxy rotation or challenge solving. A site
   that refuses automated agents stays refused, and the tools say so.
 - **No decisions by the agent.** An approval or a sign-off is answered by a person, in the
-  browser or in the client they are sitting at.
+  browser or in the client they are sitting at. If you switch on `reviewer.auto_steps`, your reviewer
+  command can answer for you at the `auto` steps of a runbook you approved. It is off by default.
 
 ## What protects you
 
@@ -56,8 +57,16 @@ to make automated traffic look human.
   recognized, do not. It is off unless you set it up.
 - **A reviewer can be wrong or misled too**, and it is sent the same kind of data: the page's address, what
   the client said, and typed and changed values, except passwords, card numbers and one-time codes as far as
-  they can be recognized. Where that goes depends on the command you set. Its yes never approves anything,
-  but with `on_no: stop` its no keeps an action from you. It is off unless you set it up.
+  they can be recognized. Where that goes depends on the command you set. With `on_no: stop` its no keeps an
+  action from you. Its yes approves nothing, except at an `auto` step of a runbook once you switch on
+  `auto_steps`: then a wrong yes runs the action. It is off unless you set it up.
+- **The check of a runbook step has blind spots.** It is never sent the value of a hidden field, so a page that
+  shows one role and sends another in a hidden field can still pass. It gets their names, at most 30, only when
+  the button itself submits the form. It does not see changes in plain text either. Mark a step `ask` where that matters. For an `auto` step the
+  reviewer also gets the visible text around the button and a picture of it, whether `auto_steps` is on or not.
+- **In an `auto` step, a click that your policy does not hold runs unchecked**, and approving a runbook lets
+  the session use the sites it names. Whoever can push to your runbook repository can change the steps, so
+  read them each time.
 - **Pictures of the pages an agent works on are held in the gateway's memory** until the session ends
   or the change is signed off. They are not written to disk. `step_pictures: false` turns off those
   taken after each action.

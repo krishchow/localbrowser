@@ -18,12 +18,14 @@ guided install in `scripts/extension.sh` is.
 
 ## Quick start
 
+You need Docker with Compose, and Node 24.2 or later.
+
 ```sh
-cp policy.example.yaml policy.yaml        # optional; without it the same defaults apply
-scripts/extension.sh                      # secrets, extension build, gateway, guided install
+scripts/extension.sh                      # secrets, policy, extension build, gateway, guided install
 ```
 
-`scripts/extension.sh` makes `.env` with fresh secrets, builds the extension, starts the gateway
+`scripts/extension.sh` makes `.env` with fresh secrets and `policy.yaml` from `policy.example.yaml`, if they are
+missing. Then it builds the extension, starts the gateway
 and walks you through loading the extension. Chrome only loads an unpacked extension by hand, so
 the script makes that one drag: it brings Chrome forward on `chrome://extensions` and floats a
 panel at the bottom of that window with a tile to drag onto the page. The panel closes itself
@@ -32,14 +34,26 @@ unpacked** dialog; the panel needs the Xcode command-line tools for `swiftc`.) R
 script after pulling changes: it rebuilds and tells the browser to load the new build.
 `curl -s localhost:8787/healthz` shows whether the extension is connected and which build.
 
-Connect your agents. The server and a short skill for using it are described once, in
-`agentdist.json`, and [agentdist](https://github.com/krishchow/agentdist) writes them into Claude Code,
-Codex, Cursor and others:
+If you start the gateway with `docker compose` alone, copy `policy.example.yaml` to `policy.yaml` first. Without the
+file Docker puts an empty folder there, and the gateway does not start.
+
+Connect your agents. The server and two skills are described once, in `agentdist.json`, and
+[agentdist](https://github.com/krishchow/agentdist) writes them into Claude Code, Codex, Cursor and others:
 
 ```sh
-scripts/connect.sh                                 # asks which agents
+scripts/connect.sh                                 # asks which agents, and where
 scripts/connect.sh --harness claude,codex --user   # or say so; --dry-run shows the changes
 ```
+
+It asks only in a terminal. From an agent or a script, give both `--harness` and `--user` or `--local`.
+
+| Skill | For |
+| --- | --- |
+| `localbrowser` | An agent in any project that needs a page you are signed in to, also for one step of a larger job. What to tell you first, how your answers reach it, and what to do after a no. |
+| `localbrowser-new-runbook` | Turning a job that an agent did once into a [runbook](#runbooks), from its transcript to a first real run. It uses the tools in this checkout. |
+
+With `--user` they are there in every project. With `--local` they go into this checkout only, as `.mcp.json`,
+`.claude`, `.codex` and the like: do not commit those. Run the script again after pulling changes.
 
 The settings it writes name an environment variable, `LOCALBROWSER_TOKEN`, and never hold the token.
 The script prints the line for your shell profile that sets it from `.env`. An agent started from
@@ -62,6 +76,7 @@ claude mcp add --transport http localbrowser http://127.0.0.1:8787/mcp \
 | `session_show(session)`, `session_hide(session)` | Bring the session's window forward, or minimize it again. |
 | `session_review(session, summary)` | Review before commit, asked for by the caller: the window comes forward with the caller's summary, a picture of the page and what the gateway recorded, and you approve or reject, with an optional note back. Waits up to 10 minutes. |
 | `session_check(session, target)` | What a click on an element would meet now, without clicking: allow, ask, review or deny. A caller can use it to know that the step that commits a change will be held. |
+| `runbook_list`, `session_runbook(session, …)`, `session_step(session, step)` | A list of steps that you approve once, before the work starts. See [Runbooks](#runbooks). |
 | `session_pending` | The prompts waiting for you right now, with why each was raised. A caller can tell you one is waiting; only you can answer it. |
 | `browser_*(session, …)` | Playwright MCP's tools, unchanged apart from the `session` argument. `browser_evaluate` and `browser_run_code_unsafe` are off by default. |
 | `task_start(prompt, session?)`, `task_status(task)`, `task_cancel(task)` | Offered when an agent host is configured. A task returns an id at once and is polled. |
@@ -92,11 +107,14 @@ claude mcp add --transport http localbrowser http://127.0.0.1:8787/mcp \
   to go by.
 - **Admin consoles** (Google Cloud and Workspace, AWS, Azure, Entra, Cloudflare): Save, Apply, Delete
   and the like are held by default, although no ordinary form is submitted there.
+- **Save, Delete and Remove always ask**, on every site, whatever your rules, a session approval or a runbook
+  say. Only a `deny` rule goes first. Change the list of labels with `always_ask` in `policy.yaml`.
 - **A second opinion**, off by default: name a model server in `.env` (`ANALYSIS_URL`,
   `ANALYSIS_MODEL`) and a model compares the client's description with the gateway's record. Its
   notes are advice in the prompt. It cannot approve or hold anything, and a failure is shown.
 - **A reviewer**, off by default: a command of yours that is asked before you are, and can stop a held
   action. See [Reviewer](#reviewer).
+- **Runbooks**: steps of a recurring job that you approve once per session. See [Runbooks](#runbooks).
 - **Prompts** appear in a small Chrome window, with a system notification in case you are in
   another app. No answer within the timeout is a denial.
 - **Prompts in your own client**: when the caller is a client that shows MCP elicitation forms
@@ -112,7 +130,8 @@ claude mcp add --transport http localbrowser http://127.0.0.1:8787/mcp \
   one in hands it over.
 - **Edits to `policy.yaml` count at once**, without a restart. A change with a mistake in it is not
   applied and the last good policy stays; `session_check`, `/healthz` and the gateway's log say so.
-- **Audit log**: every call and decision, one JSON line each, typed text left out:
+- **Audit log**: every call and decision, one JSON line each, typed text left out. `review` says what
+  the reviewer answered (not why), the step, and for an `auto` step a code for what still made it ask:
   `docker compose exec gateway cat /data/audit.jsonl`.
 
 While a session is attached Chrome shows its "started debugging this browser" bar. Cancel on
@@ -167,7 +186,10 @@ docker compose -p localbrowser-e2e down -v
   a new comparison; the steps carry over.
 - **The console rules go by the button's label, in English.** A button with no readable label, or one
   in another language, is not held by them.
-- **The second opinion is tested with a stand-in model server only.**
+- **The second opinion is tested with a stand-in model server only**, and so is `scripts/review.mjs`.
+- **A runbook check does not see what a hidden field sends.** It gets the names of the first 30, and only when
+  the button itself submits the form. For a button that script handles it is not told that there are any.
+  A form can show one role and send another. Mark the step `ask` where that matters.
 - **Page snapshots include the value of a filled password field.** That is Playwright MCP's
   snapshot; the prompts and the audit log leave such values out, the snapshot returned to the
   client does not.
@@ -188,13 +210,16 @@ reviewer:
   on_no: ask        # or stop, the default
 ```
 
-- **A yes never approves.** It goes on to you, and the prompt says what the reviewer answered.
+- **A yes never approves.** It goes on to you, and the prompt says what the reviewer answered. The one
+  exception is an `auto` step of a [runbook](#runbooks), once you switch on `auto_steps`.
 - **A no** stops the action without asking you (`stop`), or is shown with its reason and you decide (`ask`).
 - **Anything else**, such as a failure or a timeout, counts as no verdict. You decide, and the prompt says why.
 
 `scripts/review.mjs` (in `gateway/`) asks a model on any server with an OpenAI-style `/chat/completions`;
-`REVIEW_MODEL` names the model. How often it is right depends on the model and has not been measured here,
-so start with `on_no: ask`. Any other command works too. It reads one JSON object on stdin and prints one
+`REVIEW_MODEL` names the model, and `REVIEW_PICTURES=1` also sends it the picture that comes with a runbook step,
+if it can read images. How often it is right depends on the model and has not been measured here,
+so start with `on_no: ask`. It is sent text from your signed-in pages, so use https for a server on another
+machine. When `REVIEW_KEY` is set, the script refuses http to anything but this machine. Any other command works too. It reads one JSON object on stdin and prints one
 on stdout:
 
 ```json
@@ -210,7 +235,8 @@ on stdout:
 | `request` | The page, the button, what is typed or uploaded, and the changed fields |
 
 `task` and `goal` are the client's own words and may be wrong. Page text is in the input, so a prompt you
-write should treat all of it as data. The full rules are in [approval/](approval/README.md).
+write should treat all of it as data. An `auto` step of a runbook has other fields, with `"flow": "web-step"`.
+The full rules are in [approval/](approval/README.md).
 
 The command runs inside the gateway's container, which has Node and no curl. It sees only `PATH`, `HOME`,
 `USER`, `LANG`, `TMPDIR` and names starting with `REVIEW_`. Put a key in `.env` as `REVIEW_KEY`, not in the
@@ -231,6 +257,97 @@ restarts. Use the same command whenever you recreate the container or change the
 gateway stops and its log says why. Docker keeps the key in the container's settings, where anyone who can run `docker` on your
 machine can read it.
 
+## Runbooks
+
+A runbook is a list of steps in plain words that you approve once per session, before the work starts.
+Each step is marked:
+
+- `auto`: when the step's action would be held for your sign-off, the [reviewer](#reviewer) compares the button
+  and the page around it with the step's text. A yes runs it and no prompt opens. Anything else asks you as usual.
+  **Off by default**: until `reviewer.auto_steps` is `true` in `policy.yaml`, you are asked at these steps too, and
+  the prompt says when the reviewer would have let it through. Look at some of those before you switch it on.
+  A runbook with an `auto` step needs a reviewer.
+- `ask`: you are asked. A step without a mark is `ask`.
+
+Keep them as YAML files in a git repository and name it in `policy.yaml`:
+
+```yaml
+runbooks:
+  repo: https://github.com/you/runbooks
+  folder: browser        # optional
+```
+
+```yaml
+# browser/add-teammate.yaml
+title: Add a teammate to Billing
+steps:
+  - site: admin.example.com
+    does: Add {email} to the "Billing" group as "Viewer" and press Invite.
+    approval: auto
+  - site: admin.example.com
+    does: Remove {old_email} from the "Billing" group.
+    approval: ask
+```
+
+The client finds them with `runbook_list`, and asks for one with `session_runbook` and a value for each `{name}`.
+The prompt shows every step with the values filled in, and the commit it came from. Then the client calls
+`session_step` before each step. It can also write the steps itself, and you approve those the same way.
+[examples/runbooks](examples/runbooks/add-order-webhook.yaml) has a longer one.
+
+**Where the files come from**
+
+- The gateway fetches the repository when a runbook is asked for and its copy is older than `refresh_minutes`
+  (5). If that fails it uses the copy it has, and the prompt says so. Files are read from the commit, never
+  checked out. Whoever can push there can change the steps, which is why each session asks you again.
+- A private repository needs `RUNBOOKS_TOKEN` in `.env`: a token that can read that repository only.
+
+**What approving one does**
+
+- The session may use the sites the steps name. `deny` rules still hold, and `ask-always` pages still ask at each click.
+- Each step gets one check, on its own site, in order. Write one for every button press that commits something,
+  a second "Are you sure?" included.
+- In an `ask` step you are asked at every click, switch and list, also where your policy lets it through, until the
+  next step starts. Typing does not ask. The same holds on its site while the step is still to come and the client
+  has started none.
+- In an `auto` step, a click that your policy does not hold runs without a check. The reviewer is asked only about
+  held ones. A client that does a later `ask` step's click during an `auto` step is not caught, unless your policy
+  holds that click.
+- Switching `auto_steps` on does not change a runbook that is already approved.
+- The task agent cannot use runbooks.
+
+**When an `auto` step still asks**
+
+- The button has Save, Delete or Remove among its first four words, or whatever you set as `always_ask`. That goes by
+  the button's label, in English, without a leading number or icon.
+- The action is not a click on a button with a name, or it is a `session_review`, which names no button.
+- The form is sent to another host than the step's site, or the page around the button changes during the check.
+- A field holds a quoted name from the step and more, such as “Spring sale (draft)” for “Spring sale”.
+- The reviewer cannot be shown everything: a filled-in password, card or code field, a value of 300 characters or
+  more, a page inside the page, more than 20,000 characters around the button, or a page where this click is the
+  first action.
+
+**What the reviewer is sent** for an `auto` step is text from the page: what is visible around the button, three
+levels up, or more when a filled-in field that the button could send is further away. It also gets a picture of that
+area, with the button in a red box, which can show things the text leaves out. There is no picture when a password,
+card or code field on the page is filled in, or when the window is not being drawn. Who can read both depends on your
+review command. Of hidden fields it gets the names only, at most 30, and none when the button does not itself submit
+the form. So it cannot tell when one sends something else than the page shows.
+
+**Making one.** Let an agent do the job once, with you approving each click. Then ask an agent to turn that run into a
+runbook: the `localbrowser-new-runbook` skill, which `scripts/connect.sh` installs, takes it through the tools below.
+
+**Trying one out**, from `gateway/`, after `npm ci` and with Node 24.2 or later:
+
+- `node scripts/read-run.ts "session title"` lists what an agent did in the browser, from its Claude Code transcript
+  and the audit log. It is a start for writing the steps. The output is private.
+- `node scripts/check-runbook.ts <file>` shows the form you will see. Add `--value name=value` for each `{name}`, and
+  `--press 'step | label | address'` to see what your policy does with a button. It asks no model. For a runbook with
+  an `auto` step it ends with an error when your policy has no reviewer, as the gateway would refuse that one.
+- `node eval/steps/webhooks.ts <new folder>` does made-up cases of one step in a headless browser, the right change and
+  the mistakes. Copy it for a step of your own.
+- `node eval/steps/score.ts <folder> --command '…'` asks your reviewer about those cases and counts its mistakes. Do this
+  before you switch on `auto_steps`. It can cost money, and `--most` caps the calls.
+
 ## Layout
 
 ```
@@ -238,8 +355,9 @@ compose.yaml  .env.example  policy.example.yaml  scripts/
 approval/           the rules a sign-off follows, and their test cases
 gateway/            the MCP endpoint, sessions, policy, sign-off, prompts, audit, extension bridge
 extension/          fork of the Playwright Extension (see extension/README.md)
-skills/             how an agent should use the browser tools; agentdist.json installs it
+skills/             how an agent should use the browser, and make a runbook; agentdist.json installs them
 examples/opencode/  an agent host for the task tier, with your own model server
+examples/runbooks/  a runbook for a made-up company
 tools/review/       a terminal screen for reading and approving a privileged step
 docs/               architecture
 ```

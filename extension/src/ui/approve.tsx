@@ -267,9 +267,10 @@ const ApproveApp: React.FC = () => {
     return <Prompt title='Nothing to answer' from='This request is no longer waiting. You can close this window.' footer={null} />;
 
   const review = details.kind === 'review';
+  const runbook = details.tool === 'session_runbook';
   const facts = details.evidence?.facts;
   const verb = facts?.verb ? facts.verb[0].toUpperCase() + facts.verb.slice(1) : '';
-  const title = facts
+  const title = runbook ? 'Approve this runbook?' : facts
     ? <>{verb}{facts.label ? ` “${facts.label}”` : ''} on {details.site}?</>
     : review ? <>Approve this change on {details.site}?</>
       : <>{ACTIONS[details.tool] ?? `Use ${details.tool} on`} {details.site}?</>;
@@ -286,8 +287,9 @@ const ApproveApp: React.FC = () => {
         </div>
         <div className='prompt-small'>{left}</div>
       </>}>
-        <div className='muted'>{facts ? 'The action is held until you answer.' : 'Asked for by the client, before it goes ahead.'} The page is in the window behind this one.</div>
-        {details.summary && <div><div className='evidence-title'>What the client says (not checked)</div><div className='review-summary'>{details.summary}</div></div>}
+        {runbook && <div className='muted'>{details.source}. {details.explain} Approving also lets this session use {details.site}.</div>}
+        {!runbook && <div className='muted'>{facts ? 'The action is held until you answer.' : 'Asked for by the client, before it goes ahead.'} The page is in the window behind this one.</div>}
+        {details.summary && <div><div className='evidence-title'>{runbook ? 'The steps you approve' : 'What the client says (not checked)'}</div><div className='review-summary'>{details.summary}</div></div>}
         {details.evidence && <EvidenceView evidence={details.evidence} />}
       </Prompt>
     );

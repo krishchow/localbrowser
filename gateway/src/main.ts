@@ -6,6 +6,7 @@ import { loadConfig } from './config.ts';
 import { OpenCode } from './dispatch/opencode.ts';
 import { LivePolicy } from './livePolicy.ts';
 import { makeReviewer } from './reviewer.ts';
+import { RunbookRepo } from './runbookRepo.ts';
 import { createMcpHttpServer } from './server.ts';
 import { SessionRegistry } from './sessions.ts';
 import { Tasks } from './tasks.ts';
@@ -30,6 +31,7 @@ const tasks = config.opencode
 log(tasks ? `tasks: agent host ${config.opencode!.url}, agent "${config.opencode!.agent}"` : 'tasks: off (OPENCODE_URL is empty)');
 const toolbox = new Toolbox({
   sessions, approvals, audit, enableCodeTools: config.enableCodeTools, sessionWindow: config.sessionWindow, tasks,
+  runbooks: new RunbookRepo(config.runbooksPath, config.runbooksToken, log),
   // Read on every use: the file can change while the gateway runs.
   get policy() { return live.current; },
   policyStatus: () => live.status,

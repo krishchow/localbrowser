@@ -2,14 +2,15 @@
   "$schema": "https://unpkg.com/agentdist/schema/agentdist.schema.json",
   "engine": "v1",
   "name": "localbrowser",
-  "version": "0.1.0",
-  "description": "Browser sessions in your own signed-in Chrome, through the localbrowser gateway on this machine, with your sign-off on what they touch.",
+  "version": "0.2.0",
+  "description": "Browser sessions in your own signed-in Chrome, through the localbrowser gateway on this machine, with your sign-off on what they touch. With a skill for using the browser in any job, and one for turning a job into a runbook.",
   "skills": "./skills",
   "mcpServers": {
     "localbrowser": {
       "transport": "http",
       "url": "http://127.0.0.1:8787/mcp",
-      "headers": { "Authorization": "Bearer {{env:LOCALBROWSER_TOKEN}}" }
+      "headers": { "Authorization": "Bearer {{env:LOCALBROWSER_TOKEN}}" },
+      "toolTimeoutSec": 900
     }
   },
   "environment": {
@@ -17,5 +18,22 @@
       "description": "The gateway's CALLER_TOKEN, from the .env file in the localbrowser checkout.",
       "required": true
     }
+  },
+  "listing": {
+    "displayName": "localbrowser",
+    "shortDescription": "Your signed-in Chrome for agents, with your sign-off",
+    "longDescription": "Connects an agent to the localbrowser gateway on your own machine, which opens tabs in your real, signed-in Chrome. You approve the sites it uses and the actions that commit something, in Chrome or in a form in your own client. One skill covers using the browser for a task or for one step of a larger job. The other turns a job that an agent did once into a runbook: steps in plain words that you approve once per session. The gateway and its Chrome extension are set up separately, from the repository.",
+    "category": "Developer Tools",
+    "keywords": ["mcp", "browser", "chrome", "approval", "runbooks", "skills"],
+    "defaultPrompts": [
+      "Use localbrowser to check a setting in our admin console",
+      "Do the browser step of this job with localbrowser and ask me before you save",
+      "Turn the browser job you just did into a runbook",
+      "Why does this runbook step still ask me?"
+    ],
+    "author": { "name": "krishchow" },
+    "homepage": "https://github.com/krishchow/localbrowser",
+    "repository": "https://github.com/krishchow/localbrowser",
+    "license": "Apache-2.0"
   }
 }

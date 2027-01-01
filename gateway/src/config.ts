@@ -11,6 +11,9 @@ export type Config = {
   extensionId: string;
   policyPath: string;
   auditPath: string;
+  runbooksPath: string;
+  // For a private runbook repository: a token that can read it.
+  runbooksToken?: string;
   idleMinutes: number;
   enableCodeTools: boolean;
   sessionWindow: 'hidden' | 'current';
@@ -29,6 +32,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   };
   if (/^[a-z][a-z0-9+-]*:\/\//i.test(env.REVIEW_KEY?.trim() ?? ''))
     throw new Error('REVIEW_KEY is still a reference, not a key. Start the gateway through the tool that looks it up: see Reviewer in README.md.');
+  if (/^[a-z][a-z0-9+-]*:\/\//i.test(env.RUNBOOKS_TOKEN?.trim() ?? ''))
+    throw new Error('RUNBOOKS_TOKEN is still a reference, not a token. Start the gateway through the tool that looks it up: see Reviewer in README.md.');
   const config: Config = {
     mcpPort: Number(env.MCP_PORT ?? 8787),
     bridgePort: Number(env.BRIDGE_PORT ?? 8788),
@@ -38,6 +43,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     extensionId: env.EXTENSION_ID?.trim() ?? '',
     policyPath: env.POLICY_PATH ?? '/config/policy.yaml',
     auditPath: env.AUDIT_PATH ?? '/data/audit.jsonl',
+    runbooksPath: env.RUNBOOKS_PATH ?? '/data/runbooks',
+    runbooksToken: env.RUNBOOKS_TOKEN?.trim() || undefined,
     idleMinutes: Number(env.SESSION_IDLE_MINUTES ?? 60),
     enableCodeTools: env.ENABLE_CODE_TOOLS === 'true',
     sessionWindow: env.SESSION_WINDOW === 'current' ? 'current' : 'hidden',

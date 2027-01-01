@@ -9,6 +9,7 @@ services:
       BRIDGE_PORT: 8788
       # Named here so that a value looked up when compose starts wins over the reference in .env.
       REVIEW_KEY: ${REVIEW_KEY:-}
+      RUNBOOKS_TOKEN: ${RUNBOOKS_TOKEN:-}
     ports:
       # Loopback only. tailscale serve fronts the MCP port; the bridge port is for the extension alone.
       - "127.0.0.1:${MCP_PORT:-8787}:8787"
