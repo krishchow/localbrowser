@@ -120,7 +120,7 @@ async function onVariant<C extends Case, V>(browser: Browser, out: string, job: 
     // What the gateway itself would say, whatever the reviewer answers.
     const call = { role: 'caller' as const, tool: 'browser_click', readOnly: false, url: job.address, action: inspection && { kinds: inspection.facts.kinds, label: inspection.facts.label } };
     const own = ownWord(policy, call);
-    const asks = whyAsk({ site: siteOf(job.address), does: step }, { trail, reviewer: { verdict: 'yes', stakes: 'ordinary', reason: '' } }, { facts: inspection?.facts, rule: own ? 'always_ask' : undefined, around, doubts, autoSteps: true });
+    const asks = whyAsk({ site: siteOf(job.address), does: step }, { trail, reviewer: { verdict: 'yes', stakes: 'ordinary', reason: '' } }, { facts: inspection?.facts, rule: own ? 'always_ask' : undefined, around, doubts, canApprove: true });
     if (asks || 'missing' in around) {
       const reason = asks?.text ?? 'nothing';
       held.set(reason, [...held.get(reason) ?? [], id]);

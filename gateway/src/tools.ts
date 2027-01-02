@@ -5,7 +5,7 @@ import { actionOf, capture, closeUp, fingerprint, inTime, inspectAction, reasons
 import { ChangeTracker, describeStep } from './changes.ts';
 import { summarizeArgs } from './audit.ts';
 import { outline, visiblePart } from './outline.ts';
-import { asksAlways, autoStepsAllowed, decide, ownWord, requiredRunbook, siteOf } from './policy.ts';
+import { asksAlways, decide, ownWord, requiredRunbook, reviewerCanApprove, siteOf } from './policy.ts';
 import { readAround } from './around.ts';
 import { readDoubts } from './hidden.ts';
 import { PLAYBOOK_META, isTrusted, readPlaybookMeta } from './playbook.ts';
@@ -308,7 +308,7 @@ export class Toolbox {
         const listed = policy.runbooks && this._options.runbooks ? await this._options.runbooks.list(policy.runbooks)
           : { runbooks: [], note: 'The policy file names no runbook repository. You can write the steps yourself in session_runbook.' };
         return textResult(JSON.stringify({ ...listed, gates: policy.runbook_gates ?? [],
-          runbooks: listed.runbooks.map(book => ({ ...book, auto_steps: autoStepsAllowed(policy, book.name) })) }, null, 2));
+          runbooks: listed.runbooks.map(book => ({ ...book, reviewer_can_approve: reviewerCanApprove(policy, book.name) })) }, null, 2));
       }
       case 'session_step': {
         const runbook = this._runbooks.get(sessions.get(String(args.session ?? '')));
@@ -528,7 +528,7 @@ export class Toolbox {
     }
     if (!this._options.reviewer && steps.some(step => step.approval === 'auto'))
       throw new Refused('Steps marked auto need a reviewer, and none is set in the policy file. Go on without a runbook: the user is asked at each step.');
-    const autoSteps = autoStepsAllowed(this._options.policy, identity?.name);
+    const canApprove = reviewerCanApprove(this._options.policy, identity?.name);
     const lines = steps.map(stepLine);
     const source = file ? `“${file.title}”, ${file.name} from ${file.source}${playbook?.why ? `. You are asked because ${playbook.why}` : ''}` : 'Written by the client';
     const sites = [...new Set(steps.map(step => step.site))];
@@ -543,13 +543,13 @@ export class Toolbox {
       kind: 'review',
       summary: lines.join('\n'),
       source,
-      explain: marksMean(autoSteps),
+      explain: marksMean(canApprove),
       client,
       timeoutSeconds: this._options.policy.review_timeout_seconds,
     });
     const decision = result.answer !== 'deny' ? 'approved' : result.byUser ? 'rejected' : result.timedOut ? 'timed_out' : 'not_possible';
     if (decision === 'approved') {
-      this._runbooks.set(session, new Runbook(steps, autoSteps, identity));
+      this._runbooks.set(session, new Runbook(steps, canApprove, identity));
       sites.forEach(site => session.approvedSites.add(site));
     }
     this._options.audit.record({ role: 'caller', tool: 'session_runbook', session: session.id, args: { source, steps: lines }, decision, ...(playbook?.id ? { rule: 'published_playbook' } : {}), ok: true, ms: Date.now() - started });
@@ -588,8 +588,8 @@ export class Toolbox {
     const fresh = runbook?.use(step);
     const policy = this._options.policy;
     const id = runbook?.identity;
-    const eligible = (!id || this._current(id)) && autoStepsAllowed(policy, id?.name);
-    const why = !fresh ? { code: 'step_used', text: 'another action used it' } : whyAsk(step, recorded, { ...act, autoSteps: eligible && runbook!.autoSteps }) ?? await unchanged();
+    const eligible = (!id || this._current(id)) && reviewerCanApprove(policy, id?.name);
+    const why = !fresh ? { code: 'step_used', text: 'another action used it' } : whyAsk(step, recorded, { ...act, canApprove: eligible && runbook!.canApprove }) ?? await unchanged();
     return why && { code: why.code, text: `${about} did not cover it: ${why.text}.` };
   }
 

@@ -17,7 +17,7 @@ import { parseArgs } from 'node:util';
 import { parse } from 'yaml';
 
 import { formFor } from '../src/clientPrompt.ts';
-import { asksAlways, autoStepsAllowed, decide, loadPolicy, ownWord, requiredRunbook, siteOf } from '../src/policy.ts';
+import { asksAlways, decide, loadPolicy, ownWord, requiredRunbook, reviewerCanApprove, siteOf } from '../src/policy.ts';
 import { marksMean, parseSteps, stepLine } from '../src/runbook.ts';
 
 import type { Policy } from '../src/policy.ts';
@@ -50,8 +50,8 @@ export function outcome(policy: Policy, step: RunbookStep, label: string, url: s
     return `runs WITHOUT any check: ${effect === 'allow' ? `rule ${rule} allows it` : 'no rule holds it'}`;
   if (!policy.reviewer)
     return 'a reviewer is needed: this policy has none, so the gateway refuses the runbook';
-  if (!autoStepsAllowed(policy, name))
-    return 'the reviewer is asked, then you: auto_steps is off';
+  if (!reviewerCanApprove(policy, name))
+    return 'the reviewer is asked, then you: reviewer.can_approve does not name this runbook';
   return `the reviewer is asked: a yes runs it, unless it calls the click serious${builtIn ? ' or does not say' : ''}, or the page hides a value that does not match what it shows`;
 }
 
@@ -76,7 +76,7 @@ function main() {
   console.log(`Policy: ${existsSync(values.policy) ? values.policy : 'the defaults, as there is no policy file'}\n\nThe form in the terminal (Chrome shows every step):`);
   console.log(formFor({
     sessionId: '', sessionName: title, role: 'caller', tool: 'session_runbook', site: sites.join(', '), url: '', allowSession: false, kind: 'review',
-    summary: steps.map(stepLine).join('\n'), source: `“${title}”`, explain: marksMean(autoStepsAllowed(policy, name)), timeoutSeconds: 0,
+    summary: steps.map(stepLine).join('\n'), source: `“${title}”`, explain: marksMean(reviewerCanApprove(policy, name)), timeoutSeconds: 0,
   }).message.replace(/^/gm, '  | '));
   console.log('\nSteps:');
   for (const step of steps) {

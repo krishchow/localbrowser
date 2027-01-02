@@ -25,7 +25,7 @@ caller (you, your assistants)                  agent host (optional)
 | Change report, steps and pictures in sign-offs, `session_check`, policy read again on change | Built. Covered by `gateway/test/changes.test.ts` against a stand-in admin console, and the end-to-end test. Unproven on a real console. |
 | Second opinion from a model | Built, off by default. Tested with a stand-in model server. |
 | Reviewer command | Built, off by default. Covered by `gateway/test/changes.test.ts` with the shared cases in `approval/cases.json`. `scripts/review.mjs` is tested with a stand-in model server. |
-| Runbooks: `runbook_list`, `session_runbook`, `session_step`, and the check of an `auto` step | Built. A yes from the reviewer runs nothing until `reviewer.auto_steps` is on, and it is off by default. Covered by `gateway/test/runbook.test.ts` in headless Chromium, with a stand-in model server. How often a real model is right has not been measured here. |
+| Runbooks: `runbook_list`, `session_runbook`, `session_step`, and the check of an `auto` step | Built. A yes from the reviewer runs nothing until `reviewer.can_approve` covers the runbook, and it is off by default. Covered by `gateway/test/runbook.test.ts` in headless Chromium, with a stand-in model server. How often a real model is right has not been measured here. |
 | Exposure over Tailscale | Documented in the README. |
 | Agent tier: dispatcher, `task_*`, example agent host | Dispatcher written and unit-tested (`gateway/test/tasks.test.ts`). No task has been run end to end. |
 | A browser on another machine as a session | Planned. Sessions are host-Chrome only for now. |

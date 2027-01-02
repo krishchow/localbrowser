@@ -237,7 +237,7 @@ reviewer:
 ```
 
 - **A yes never approves.** It goes on to you, and the prompt says what the reviewer answered. The one
-  exception is an `auto` step of a [runbook](#runbooks), once you switch on `auto_steps`.
+  exception is an `auto` step of a [runbook](#runbooks), once `reviewer.can_approve` covers that runbook.
 - **A no** stops the action without asking you (`stop`), or is shown with its reason and you decide (`ask`).
 - **Anything else**, such as a failure or a timeout, counts as no verdict. You decide, and the prompt says why.
 
@@ -298,7 +298,7 @@ Each step is marked:
 - `auto`: when the step's action would be held for your sign-off, the [reviewer](#reviewer) compares the button
   and the page around it with the step's text, and says how serious the click is. A yes to an ordinary click runs it and
   no prompt opens. Anything else asks you as usual.
-  **Off by default**: until `reviewer.auto_steps` in `policy.yaml` covers this runbook, you are asked at these steps too,
+  **Off by default**: until `reviewer.can_approve` in `policy.yaml` covers this runbook, you are asked at these steps too,
   and the prompt says when the reviewer would have let it through. Look at some of those before you switch it on.
   **Only a saved runbook can be covered.** Steps that the client wrote itself always ask you at a held click.
   A runbook with an `auto` step needs a reviewer.
@@ -349,7 +349,7 @@ The prompt shows every step with the values filled in, and the commit it came fr
   held ones, so a serious click that no rule holds, such as an “Apply” that deletes, runs too. Mark such a step `ask`, or
   add a `review` rule for the button. A client that does a later `ask` step's click during an `auto` step is not caught, unless your policy
   holds that click.
-- Switching `auto_steps` on does not change a runbook that is already approved.
+- Changing `reviewer.can_approve` does not extend a runbook that is already approved.
 - The task agent cannot use runbooks.
 
 **When an `auto` step still asks**
@@ -423,7 +423,7 @@ claude mcp add --scope user localbrowser -- node /absolute/path/to/localbrowser/
 
 Codex uses `codex-stdio.mjs`, which is the same with one prompt at a time.
 
-In `runbook_gates` and `reviewer.auto_steps`, such a playbook is called `owner/repo:name`. Only the published file counts
+In `runbook_gates` and `reviewer.can_approve`, such a playbook is called `owner/repo:name`. Only the published file counts
 there. A changed one cannot pass a gate, even when you approve its plan.
 
 - Where the file is in your clone, and what its branches say, is not evidence: any program can change those. GitHub is asked each time.
@@ -473,11 +473,21 @@ runbook_gates:
   steps 3 and 7. A gate checks the active step and the observed action.
   It cannot verify prior work, a profile's identity, code bytes, or what a
   script does behind a differently labelled control. Keep local verification.
-- `reviewer.auto_steps: [example-runbook]` restricts automatic approvals of
-  held actions to those named templates. `true` enables every saved runbook.
+- `reviewer.can_approve: [example-runbook]` lets the reviewer's yes stand for
+  yours at held actions in those named templates. `true` enables every saved runbook.
   Steps that the agent wrote itself are never eligible: a held action in them always asks you. Use `false` or `[]` to
   keep held actions human. Unheld actions still follow ordinary site policy.
   Requiring an ASK step always keeps the protected click human.
+  It was called `auto_steps` before, and that name still works. Give only one of them.
+
+`auto` and `can_approve` are set by different people. `auto` is the runbook author's mark on a step: this is routine.
+`can_approve` is yours, in your own policy, so that a change to a shared runbook cannot give itself the reviewer's yes:
+
+| The click | In an `auto` step | In an `ask` step |
+| --- | --- | --- |
+| Your policy does not hold it | Runs | Asks you |
+| Held, runbook not in `can_approve` | Asks you | Asks you |
+| Held, runbook in `can_approve` | Runs on the reviewer's yes, unless it calls the click serious | Asks you |
 
 ### Making one
 
@@ -494,7 +504,7 @@ Its tools, from `gateway/`, after `npm ci` and with Node 24.2 or later:
 - `node eval/steps/webhooks.ts <new folder>` does made-up cases of one step in a headless browser, the right change and
   the mistakes. `--list` shows them, and `--case ID` picks some. Copy it for a step of your own.
 - `node eval/steps/score.ts <folder> --command '…'` asks your reviewer about those cases and counts its mistakes. Do this
-  before you switch on `auto_steps`. It can cost money, and `--most` caps the calls.
+  before you set `reviewer.can_approve`. It can cost money, and `--most` caps the calls.
 
 ## Layout
 

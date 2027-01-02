@@ -17,7 +17,7 @@ import type { AnalysisInput } from './analysis.ts';
 import type { Around } from './around.ts';
 import type { Change } from './changes.ts';
 
-export type ReviewerConfig = { command: string, timeout_seconds: number, on_no: 'stop' | 'ask', auto_steps?: boolean | string[] };
+export type ReviewerConfig = { command: string, timeout_seconds: number, on_no: 'stop' | 'ask', can_approve?: boolean | string[] };
 // What the click would do if it were a mistake, apart from whether it fits the step. Absent: the reviewer did not say.
 const STAKES = ['ordinary', 'serious', 'unclear'] as const;
 export type Stakes = typeof STAKES[number];

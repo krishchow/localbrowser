@@ -68,11 +68,11 @@ export function parseSteps(raw: unknown, values: unknown = {}): RunbookStep[] {
 }
 
 // The mark comes before any text from a file or a client, so the text cannot imitate it.
-// marksMean says what the marks stand for, which depends on whether auto steps are on in the policy.
+// marksMean says what the marks stand for, which depends on whether the policy lets the reviewer approve for the user.
 export const stepLine = ({ n, site, does, approval }: RunbookStep) => `${n}. ${approval.toUpperCase()} on ${site}: ${does}`;
 
 // 76 characters at most: the form in a terminal cuts a longer line.
-export const marksMean = (autoSteps: boolean) => `AUTO: clicks run, risky ones ${autoSteps ? 'if the reviewer agrees' : 'ask you'}. ASK: every click asks.`;
+export const marksMean = (canApprove: boolean) => `AUTO: clicks run, risky ones ${canApprove ? 'if the reviewer agrees' : 'ask you'}. ASK: every click asks.`;
 
 // Expand only server-loaded steps. A caller can make a template stricter but
 // cannot change its wording, step order or site. Numbers refer to one copy.
@@ -99,17 +99,17 @@ export type RunbookIdentity = { name: string, repository: string, width: number 
 export class Runbook {
   readonly steps: RunbookStep[];
   // As the prompt said when the user approved: switching it on later does not change what they agreed to.
-  readonly autoSteps: boolean;
+  readonly canApprove: boolean;
   // Steps up to this one are used or skipped.
   private _closed = 0;
   private _current: RunbookStep | undefined;
 
   readonly identity?: RunbookIdentity;
 
-  constructor(steps: RunbookStep[], autoSteps = false, identity?: RunbookIdentity) {
+  constructor(steps: RunbookStep[], canApprove = false, identity?: RunbookIdentity) {
     this.identity = identity;
     this.steps = steps;
-    this.autoSteps = autoSteps;
+    this.canApprove = canApprove;
   }
 
   // Steps go forward only. Starting one gives up those before it.
@@ -165,7 +165,7 @@ export function stakesWhy({ stakes, reason }: { stakes?: Stakes, reason: string 
 
 // Why an action must still be asked about; undefined when the step covers it. A yes counts only
 // when the reviewer was given everything there is to see, and when the user has switched auto on.
-export function whyAsk({ site, does }: Pick<RunbookStep, 'site' | 'does'>, { trail, reviewer }: Pick<Evidence, 'trail' | 'reviewer'>, { facts, rule, around, doubts, autoSteps }: { facts?: ActionFacts, rule?: number | string, around?: Around, doubts?: Doubt[], autoSteps: boolean }): Why | undefined {
+export function whyAsk({ site, does }: Pick<RunbookStep, 'site' | 'does'>, { trail, reviewer }: Pick<Evidence, 'trail' | 'reviewer'>, { facts, rule, around, doubts, canApprove }: { facts?: ActionFacts, rule?: number | string, around?: Around, doubts?: Doubt[], canApprove: boolean }): Why | undefined {
   if (rule === 'always_ask')
     return why('always_ask', `your policy always asks about “${facts?.presses ?? facts?.label}”`);
   if (rule === 'ask_always_page')
@@ -209,5 +209,5 @@ export function whyAsk({ site, does }: Pick<RunbookStep, 'site' | 'does'>, { tra
   if (stakes)
     return stakes;
   // Last, so that a trial shows what would have run.
-  return autoSteps ? undefined : why('auto_off', 'the reviewer said yes, but auto steps are off for these steps, or were when you approved them');
+  return canApprove ? undefined : why('auto_off', 'the reviewer said yes, but your policy does not let it approve for you in these steps, or did not when you approved them');
 }

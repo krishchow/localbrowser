@@ -120,10 +120,10 @@ test('the policy names repositories in full, and a gate can need a playbook from
   assert.deepEqual(validatePolicy({ trusted_playbook_repos: ['Acme/Skills'] }).trusted_playbook_repos, trusted);
   for (const bad of ['acme', ['acme'], ['acme/*'], ['https://github.com/a/b'], [1]])
     assert.throws(() => validatePolicy({ trusted_playbook_repos: bad }), /owner\/repo/);
-  validatePolicy({ trusted_playbook_repos: trusted, runbook_gates: [gate], reviewer: { command: 'x', auto_steps: ['acme/skills:add'] } });
+  validatePolicy({ trusted_playbook_repos: trusted, runbook_gates: [gate], reviewer: { command: 'x', can_approve: ['acme/skills:add'] } });
   assert.throws(() => validatePolicy({ runbook_gates: [gate] }), /trusted_playbook_repos/);
   assert.throws(() => validatePolicy({ trusted_playbook_repos: trusted, runbook_gates: [{ ...gate, runbook: 'add' }] }), /runbooks repository/);
-  assert.throws(() => validatePolicy({ reviewer: { command: 'x', auto_steps: ['other/repo:add'] } }), /trusted_playbook_repos/);
+  assert.throws(() => validatePolicy({ reviewer: { command: 'x', can_approve: ['other/repo:add'] } }), /trusted_playbook_repos/);
 });
 
 const meta = (extra = {}) => ({ name: 'add', text: TEXT, repo: 'Acme/skills', path: 'skills/sso/runbooks/add.yaml', branch: 'main', commit: 'c'.repeat(40), published: true, ...extra });

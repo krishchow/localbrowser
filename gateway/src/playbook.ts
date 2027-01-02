@@ -10,7 +10,7 @@ import type { RunbookFile } from './runbookRepo.ts';
 export const PLAYBOOK_META = 'localbrowser/playbook';
 
 export type Playbook = RunbookFile & {
-  // owner/repo:name, when the file is the one on the default branch of a trusted repository. Gates and auto_steps use it,
+  // owner/repo:name, when the file is the one on the default branch of a trusted repository. Gates and reviewer.can_approve use it,
   // and nobody is asked about the plan. Otherwise `why` says what is missing.
   id?: string;
   why?: string;
