@@ -18,8 +18,9 @@
 import type { ClientSession } from './clientSession';
 
 const NON_DEBUGGABLE_SCHEMES = ['chrome:', 'edge:', 'devtools:'];
-const REANNOUNCE_DELAY_MS = 150;
-const REANNOUNCE_COOLDOWN_MS = 3000;
+// Retry briefly across redirects. Stop if Chrome keeps dropping the target.
+const RECOVERY_DELAYS_MS = [150, 350, 750];
+const STABLE_MS = 3000;
 
 export function isDebuggableUrl(url: string | undefined): boolean {
   return !NON_DEBUGGABLE_SCHEMES.some(scheme => url?.startsWith(scheme));
@@ -31,7 +32,11 @@ export class OwnedTab {
   private _announced: boolean;
   private _attached = false;
   private _disposed = false;
-  private _lastReannounceTime = 0;
+  private _attempt = 0;
+  private _attachedAt = 0;
+  private _retry?: ReturnType<typeof setTimeout>;
+  private _generation = 0;
+  private _cancelled = false;
 
   constructor(tab: chrome.tabs.Tab, session: ClientSession, announce: boolean) {
     this.tabId = tab.id!;
@@ -45,6 +50,7 @@ export class OwnedTab {
       await this._detachDebugger();
       throw new Error(`Tab ${this.tabId} is not owned by this client`);
     }
+    this._attachedAt = Date.now();
     this._setAttached(true);
   }
 
@@ -55,6 +61,7 @@ export class OwnedTab {
 
   async dispose(): Promise<void> {
     this._disposed = true;
+    this._cancelRetry();
     if (!this._attached)
       return;
     this._setAttached(false);
@@ -74,29 +81,52 @@ export class OwnedTab {
   }
 
   didDetachDebugger(reason: string): void {
+    if (this._attached && Date.now() - this._attachedAt >= STABLE_MS)
+      this._attempt = 0;
     this._setAttached(false);
+    this._cancelRetry();
     this.session.tabDetached(this.tabId);
-    // Chrome reports target_closed for a tab that stays open, for example when a subframe goes to an unknown scheme.
-    if (reason === 'target_closed')
-      this._reannounceLater();
+    // A frame can disappear while its tab stays open. Never reconnect a
+    // debugger the user cancelled. Moving the tab out and back grants it anew.
+    if (reason !== 'target_closed') {
+      this._cancelled = true;
+      return;
+    }
+    this._retryLater();
   }
 
-  private _reannounceLater(): void {
-    const now = Date.now();
-    if (now - this._lastReannounceTime < REANNOUNCE_COOLDOWN_MS)
+  private _cancelRetry(): void {
+    ++this._generation;
+    clearTimeout(this._retry);
+    this._retry = undefined;
+  }
+
+  private _retryLater(): void {
+    if (this._disposed || this._cancelled || this._retry !== undefined || this._attempt >= RECOVERY_DELAYS_MS.length)
       return;
-    this._lastReannounceTime = now;
-    setTimeout(async () => {
+    const generation = this._generation;
+    this._retry = setTimeout(async () => {
+      this._retry = undefined;
       const tab = await chrome.tabs.get(this.tabId).catch(() => undefined);
-      if (tab && !this._disposed)
+      if (tab && generation === this._generation)
         this.announce(tab);
-    }, REANNOUNCE_DELAY_MS);
+    }, RECOVERY_DELAYS_MS[this._attempt++]);
+  }
+
+  attachFailed(): void {
+    if (this._disposed || this._cancelled || this._attached)
+      return;
+    this._announced = false;
+    // Retry only during recovery of a previously attached tab.
+    if (this._attempt)
+      this._retryLater();
   }
 
   // The debugger is attached to each tab that is announced to the client.
   announce(tab: chrome.tabs.Tab): void {
-    if (this._announced || !isDebuggableUrl(tab.url))
+    if (this._disposed || this._cancelled || this._announced || !isDebuggableUrl(tab.url))
       return;
+    this._cancelRetry();
     this._announced = true;
     this.session.tabClaimed(tab);
   }

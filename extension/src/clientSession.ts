@@ -76,7 +76,7 @@ export class ClientSession {
   tabClaimed(tab: chrome.tabs.Tab): void {
     this._attachableTabIds.add(tab.id!);
     if (this._autoAttach)
-      void this._attach(tab.id!).catch(() => {});
+      void this._autoAttachTab(tab.id!);
   }
 
   // The client lost the tab, the tab closed, or Chrome detached the debugger.
@@ -123,7 +123,7 @@ export class ClientSession {
         if (sessionId)
           break;
         this._autoAttach = true;
-        await Promise.all([...this._attachableTabIds].map(tabId => this._attach(tabId).catch(() => {})));
+        await Promise.all([...this._attachableTabIds].map(tabId => this._autoAttachTab(tabId)));
         return {};
       case 'Target.getTargetInfo':
         // Playwright sends this command after Target.setAutoAttach, when the client can have no attached tab.
@@ -191,6 +191,19 @@ export class ClientSession {
     if (!target)
       throw new Error(`No tab found for sessionId: ${sessionId}`);
     return target;
+  }
+
+  private async _autoAttachTab(tabId: number): Promise<void> {
+    const tab = this._registry.ownedTab(tabId);
+    try {
+      await this._attach(tabId);
+    } catch {
+      // Chrome errors can include the page URL. Log only the tab number.
+      if (tab?.session === this && this._registry.ownedTab(tabId) === tab) {
+        console.warn('localbrowser: could not attach to tab', tabId);
+        tab.attachFailed();
+      }
+    }
   }
 
   private async _attach(tabId: number): Promise<Target> {

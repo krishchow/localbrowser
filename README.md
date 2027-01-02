@@ -127,7 +127,11 @@ claude mcp add --transport http localbrowser http://127.0.0.1:8787/mcp \
   its own actions; `prompt_in_client: false` in the policy keeps every decision in Chrome.
 - **Stop all sessions** on the extension's page (or any prompt) detaches everything at once.
 - **Tab groups**: dragging a tab out of a session's group takes it away from the agent; dragging
-  one in hands it over.
+  one in hands it over. If Chrome temporarily drops a tab, the extension tries to reconnect
+  up to three times. Cancelling the debugger or removing the tab from the group stops recovery.
+  A snapshot or tab list waits briefly for reconnection. If no tab is attached, it reports that
+  without opening a page. Use `session_list` to check the connection, then `browser_tabs` with
+  `action: select` to choose an existing tab or `action: new` to explicitly create one.
 - **Edits to `policy.yaml` count at once**, without a restart. A change with a mistake in it is not
   applied and the last good policy stays; `session_check`, `/healthz` and the gateway's log say so.
 - **Audit log**: every call and decision, one JSON line each, typed text left out. `review` says what
@@ -153,6 +157,7 @@ Serve port 8787 only. Port 8788 is the extension's socket and must stay on loopb
 ## Tests
 
 ```sh
+node --test extension/test/*.test.mjs    # tab recovery and cancellation
 (cd gateway && npm ci && npm test)        # policy, sign-off, prompts, tokens, tasks, audit redaction
 ```
 

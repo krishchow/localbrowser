@@ -36,6 +36,24 @@ export type SessionInfo = {
   owned_by_task: boolean;
 };
 
+// Match Playwright MCP: a background page does not steal selection. On
+// close, pick the next tab, or the previous one if the last tab closed.
+export function trackPages(session: Pick<Session, 'context' | 'currentPage'>): void {
+  const pages: Page[] = [];
+  const added = (page: Page) => {
+    pages.push(page);
+    session.currentPage ??= page;
+    page.once('close', () => {
+      const index = pages.indexOf(page);
+      pages.splice(index, 1);
+      if (session.currentPage === page)
+        session.currentPage = pages[Math.min(index, pages.length - 1)];
+    });
+  };
+  session.context.pages().forEach(added);
+  session.context.on('page', added);
+}
+
 const GROUP_COLORS = ['green', 'blue', 'purple', 'orange', 'pink', 'cyan', 'yellow', 'red'];
 
 export class SessionRegistry {
@@ -111,14 +129,7 @@ export class SessionRegistry {
         client: new Client({ name: 'localbrowser-gateway', version: '0.1.0' }),
         currentPage: context.pages()[0],
       };
-      // Playwright MCP makes a new tab the current one; this follows the same rule.
-      context.on('page', page => {
-        session.currentPage = page;
-        page.on('close', () => {
-          if (session.currentPage === page)
-            session.currentPage = context.pages().find(other => other !== page);
-        });
-      });
+      trackPages(session);
       const server = await createConnection({}, async () => context);
       const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
       await server.connect(serverTransport);

@@ -55,6 +55,10 @@ Have the values ready before you open the browser, so that the user is not kept 
 
 If the larger job cannot go on without the refused step, stop there and say what is done and what is not.
 
+## When a tab is lost
+
+After sign-in, look at the current page without reloading it. If the tab disappears, use `session_list` once to find an attached tab, then `browser_tabs` with `action: select` if needed. If no tab is attached, tell the user. Do not poll or visit the page again. Never repeat a pending Save when a tab reconnects: check the saved state first.
+
 ## Runbooks
 
 A runbook is a list of steps that the user approves once, before the work starts. Use one for a job with several steps that commit something, or when the user names one:

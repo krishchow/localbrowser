@@ -339,6 +339,17 @@ export class Toolbox {
     const session = role === 'agent' ? this._agentSession(meta) : sessions.get(String(sessionArg ?? ''));
     session.lastUsedAt = Date.now();
 
+    // Playwright's ensureTab() creates a blank tab even on list/snapshot.
+    // Give the extension time to restore a lost target before checking site
+    // policy. Never queue a click or a navigation for a replacement page.
+    const creating = name === 'browser_tabs' && forwarded.action === 'new';
+    const reading = name === 'browser_snapshot' || (name === 'browser_tabs' && forwarded.action === 'list');
+    if (!session.currentPage && reading)
+      await session.context.waitForEvent('page', { timeout: 1600 }).catch(() => {});
+    const page = session.currentPage;
+    if (!page && !creating)
+      throw new Refused('No attached tab in this session. Check session_list. Move the intended tab into the group or explicitly use browser_tabs new.');
+
     // A navigation is judged by where it goes; everything else by the page it acts on.
     const url = (name === 'browser_navigate' || name === 'browser_tabs') && typeof forwarded.url === 'string' && forwarded.url
       ? absoluteUrl(forwarded.url)
@@ -361,9 +372,13 @@ export class Toolbox {
 
     // Only now: a page is not pictured before the policy has let the action through.
     await tracker?.before(session.currentPage, name, pictures);
+    if (session.currentPage !== page || page?.isClosed())
+      throw new Refused('The attached tab changed. Take a fresh snapshot before continuing.');
     const ran = await session.client.callTool({ name, arguments: forwarded }) as CallToolResult;
     const result = before.reviewed ? { ...ran, content: [...ran.content, { type: 'text' as const, text: before.reviewed }] } : ran;
-    if (name === 'browser_tabs' && forwarded.action === 'select' && typeof forwarded.index === 'number')
+    if (creating && !ran.isError)
+      session.currentPage = session.context.pages().at(-1);
+    if (!ran.isError && name === 'browser_tabs' && forwarded.action === 'select' && typeof forwarded.index === 'number')
       sessions.noteTabSelected(session, forwarded.index);
 
     const sameSite = siteOf(session.currentPage?.url() ?? 'about:blank') === siteOf(url);
