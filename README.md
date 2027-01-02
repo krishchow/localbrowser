@@ -281,6 +281,9 @@ REVIEW_KEY=op-cli://vault/item/field      # in .env
 demurely --op-cli run -- docker compose up -d
 ```
 
+With more than one 1Password account signed in, name the one that holds the key, or the lookup fails at once and
+1Password never asks: `OP_ACCOUNT=team.1password.com demurely --op-cli run -- docker compose up -d`.
+
 1Password asks once per start. The container gets the key, never access to 1Password, and keeps it through
 restarts. Use the same command whenever you recreate the container or change the key, and run
 `scripts/extension.sh` the same way, because it starts the gateway too. Started without demurely, the
