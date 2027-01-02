@@ -67,6 +67,7 @@ before(async () => {
   await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
   origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
   context = await browser.newContext();
+  await context.newPage(); // A localbrowser session starts with one attached tab.
   const mcp = await createConnection({}, async () => context);
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await mcp.connect(serverTransport);
