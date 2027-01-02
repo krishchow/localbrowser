@@ -1,6 +1,7 @@
 // The reviewer: a shell command you supply that answers yes or no before a person is asked to
 // sign off a change. It gets one JSON object on stdin and prints one on stdout:
-// {"verdict": "yes" or "no", "reason": "one line"}. The contract is in approval/README.md.
+// {"verdict": "yes" or "no", "reason": "one line"}, for a runbook step also "stakes". The contract is in
+// approval/README.md.
 //
 // A "no" stops the action before anyone is asked, or with on_no: ask is shown to the person. A "yes" goes on to the person, who decides,
 // except for a runbook step that person approved beforehand (see runbook.ts). A failure or an unusable answer also goes to the person, and the prompt says so.
@@ -10,16 +11,19 @@
 
 import { spawn } from 'node:child_process';
 
-import { describeStep } from './changes.ts';
+import { addedFieldContext, describeStep } from './changes.ts';
 
 import type { AnalysisInput } from './analysis.ts';
 import type { Around } from './around.ts';
 import type { Change } from './changes.ts';
 
-export type ReviewerConfig = { command: string, timeout_seconds: number, on_no: 'stop' | 'ask', auto_steps?: boolean };
-export type Verdict = { verdict: 'yes' | 'no', reason: string } | { unavailable: string };
+export type ReviewerConfig = { command: string, timeout_seconds: number, on_no: 'stop' | 'ask', auto_steps?: boolean | string[] };
+// What the click would do if it were a mistake, apart from whether it fits the step. Absent: the reviewer did not say.
+const STAKES = ['ordinary', 'serious', 'unclear'] as const;
+export type Stakes = typeof STAKES[number];
+export type Verdict = { verdict: 'yes' | 'no', reason: string, stakes?: Stakes } | { unavailable: string };
 // step: an auto step of a runbook, where a yes runs the action without a person.
-export type ReviewInput = AnalysisInput & { task?: string, openedAt: number, step?: { does: string, around: Exclude<Around, { missing: string }> } };
+export type ReviewInput = AnalysisInput & { task?: string, runbookGoal?: string, openedAt: number, step?: { does: string, around: Exclude<Around, { missing: string }> } };
 export type Reviewer = (input: ReviewInput) => Promise<Verdict>;
 
 const OUTPUT_LIMIT = 65536;
@@ -40,20 +44,31 @@ const withoutQuery = (address: string) => {
 // Only what the check needs: a reviewer may send this to another machine. Fields that did not
 // change, query strings and what earlier steps changed stay here. The form's own fields go along
 // only when the changes could not be read, because then they are all there is to go by.
-export function envelope({ task, openedAt, claim, facts, changes, steps, url }: ReviewInput) {
+export function envelope({ task, runbookGoal, openedAt, claim, facts, changes, steps, url }: ReviewInput) {
   const form = facts?.form;
+  const added = changes && addedFieldContext(changes.changes);
   return {
     version: 1,
     flow: 'web',
     task: task ?? null,
     goal: claim ?? null,
-    session: { open_minutes: Math.round((Date.now() - openedAt) / 60000), actions: steps.map(({ what, outcome }) => ({ what, outcome })) },
+    ...(runbookGoal ? { runbook_goal: runbookGoal, action_status: 'pending' } : {}),
+    session: {
+      open_minutes: Math.round((Date.now() - openedAt) / 60000),
+      // Counts establish timing only. Keep earlier field names and values private.
+      actions: steps.map(({ what, outcome, changes: observed }) => {
+        const appeared = added && observed.filter(change => change.kind === 'added').length;
+        const changed = added && observed.filter(change => change.kind === 'changed').length;
+        return { what, outcome, ...(appeared ? { fields_appeared: appeared } : {}), ...(changed ? { values_changed: changed } : {}) };
+      }),
+    },
     request: {
       page: withoutQuery(url),
       does: facts ? `${facts.verb}${facts.label ? ` "${facts.label}"` : ''}` : null,
       ...(facts?.input ? { enters: facts.input } : {}),
       ...(form ? { sends_to: `${form.method.toUpperCase()} ${withoutQuery(form.action)}` } : {}),
       changes: changes ? changes.changes.slice(0, MAX_CHANGES) : null,
+      ...(added ? { added_fields_mean: added } : {}),
       ...(changes ? {
         ...(changes.changes.length > MAX_CHANGES ? { changes_left_out: changes.changes.length - MAX_CHANGES } : {}),
         fields_unchanged: changes.unchanged,
@@ -149,8 +164,7 @@ export function stepEnvelope({ task, claim, facts, changes, steps, url }: Review
     action: {
       does: facts ? `${facts.verb}${facts.label ? ` "${facts.label}"` : ''}` : null,
       sends_to: form ? `${form.method.toUpperCase()} ${withoutQuery(form.action)}` : null,
-      // Names only, at most 30, and none for a button that does not itself submit the form. What a hidden
-      // field holds is not on the page, so nobody looking at it would know.
+      // Names only. What a hidden field holds is not on the page, so nobody looking at it would know.
       hidden_fields: form?.hiddenNames ?? [],
       agent_says: claim ?? null,
       // The same label on this trail, so it may have been another button with that name.
@@ -174,6 +188,7 @@ export async function runReviewer(command: string, timeoutSeconds: number, reque
     // Its own process group, so a timeout also ends whatever the command started.
     const child = spawn('/bin/sh', ['-c', command], { env, detached: true, stdio: ['pipe', 'pipe', 'ignore'] });
     let output = '';
+    let bytes = 0;
     const finish = (verdict: Verdict) => {
       clearTimeout(timer);
       resolve(verdict);
@@ -188,7 +203,8 @@ export async function runReviewer(command: string, timeoutSeconds: number, reque
     }, timeoutSeconds * 1000);
     child.on('error', () => finish({ unavailable: 'the review command could not be started' }));
     child.stdout.setEncoding('utf8').on('data', chunk => {
-      if (output.length < OUTPUT_LIMIT)
+      bytes += Buffer.byteLength(chunk);
+      if (bytes <= OUTPUT_LIMIT)
         output += chunk;
     });
     // A command that does not read its input closes the pipe. Its answer still counts.
@@ -196,6 +212,8 @@ export async function runReviewer(command: string, timeoutSeconds: number, reque
     child.on('close', code => {
       if (code !== 0)
         return finish({ unavailable: `the review command exited with ${code}` });
+      if (bytes > OUTPUT_LIMIT)
+        return finish({ unavailable: 'the review command exceeded the output limit' });
       try {
         finish(parseVerdict(output));
       } catch {
@@ -211,6 +229,7 @@ export function parseVerdict(output: string): Verdict {
   const parsed = JSON.parse(output.match(/\{[\s\S]*\}/)?.[0] ?? '');
   if (parsed.verdict !== 'yes' && parsed.verdict !== 'no')
     throw new Error('no verdict');
-  const reason = [...String(parsed.reason || 'no reason given').replace(/[\s\p{C}]+/gu, ' ').trim()];
-  return { verdict: parsed.verdict, reason: reason.length <= 300 ? reason.join('') : `${reason.slice(0, 299).join('')}…` };
+  const reason = String(parsed.reason || 'no reason given').replace(/[\s\p{C}]+/gu, ' ').trim();
+  const stakes = STAKES.find(one => one === parsed.stakes);
+  return { verdict: parsed.verdict, ...stakes && { stakes }, reason };
 }

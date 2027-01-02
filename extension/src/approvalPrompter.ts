@@ -8,6 +8,9 @@
 
 // What the gateway read from the page for this prompt. See gateway/src/action.ts.
 export type Evidence = {
+  formWarning?: boolean;
+  stakes?: 'serious' | 'unclear';
+  plan?: { number: number, total: number, goal: string, upcoming: string[] };
   facts?: {
     verb: string;
     kinds: string[];
@@ -38,6 +41,7 @@ export type Change = { field: string, kind: 'changed' | 'added' | 'removed', bef
 
 export type ApprovalDetails = {
   approvalId: string;
+  showSession?: string;
   sessionName: string;
   role: string;
   tool: string;
@@ -82,6 +86,14 @@ export class ApprovalPrompter {
     });
   }
 
+  // Keep the pending decision above its own session when the agent shows the page.
+  // Never steal focus from a different session or refocus on a user's normal click.
+  async focusFor(session: string): Promise<void> {
+    const pending = [...this._pending.values()].reverse().find(item => item.details.showSession === session);
+    if (pending?.windowId !== undefined)
+      await chrome.windows.update(pending.windowId, { focused: true }).catch(() => {});
+  }
+
   async request(details: ApprovalDetails): Promise<ApprovalAnswer> {
     const decision = new Promise<ApprovalAnswer>(resolve => {
       this._pending.set(details.approvalId, { details, windowId: undefined, resolve });
@@ -90,13 +102,15 @@ export class ApprovalPrompter {
     // With a picture of the page the prompt needs room; without one it stays small.
     const size = details.evidence?.screenshot || details.evidence?.trail ? { width: 600, height: 860 } : details.evidence?.facts ? { width: 520, height: 640 } : { width: 460, height: details.kind === 'review' ? 520 : 420 };
     const window = await chrome.windows.create({ url, type: 'popup', ...size, focused: true }).catch(() => undefined);
-    this._notify(details);
     const pending = this._pending.get(details.approvalId);
     if (!window) {
       // Without a window nobody can answer.
       this.resolve(details.approvalId, 'deny');
     } else if (pending) {
       pending.windowId = window.id;
+      this._notify(details);
+      if (details.showSession)
+        await this.focusFor(details.showSession);
     } else if (window.id !== undefined) {
       // The request was cancelled while the window opened.
       void chrome.windows.remove(window.id).catch(() => {});

@@ -43,7 +43,10 @@ export function describeRun(rows: Row[], audit: Entry[]): string[] {
       continue;
     const safe = (name: string, value: unknown) => SECRET.test(name) ? '(left out)' : value;
     const fields: { name?: string, value?: unknown }[] = Array.isArray(input.fields) ? input.fields : [];
-    const given = Object.entries(input.values && !Array.isArray(input.values) ? input.values as Record<string, unknown> : {});
+    const entries = (values: unknown) => values && typeof values === 'object' && !Array.isArray(values) ? Object.entries(values as Record<string, unknown>) : [];
+    const batches: unknown[] = Array.isArray(input.batches) ? input.batches : [];
+    const given = [input.values, ...batches].flatMap(entries);
+    const shown = (values: unknown) => Object.fromEntries(entries(values).map(([name, value]) => [name, safe(name, value)]));
     // Playwright's own code names the element exactly as the page does.
     const codeOf = (text: string) => [...text.matchAll(/```js\n([\s\S]*?)```/g)].flatMap(([, block]) => block.trim().split('\n')).map(line => line.replace(/^await page\./, '').replace(/;$/, '')).join('; ');
     const secret = SECRET.test(`${codeOf(raw ?? '').replace(/\.(fill|pressSequentially)\(.*$/, '')} ${input.element ?? ''}`);
@@ -63,7 +66,7 @@ export function describeRun(rows: Row[], audit: Entry[]): string[] {
     const rest = tool === 'session_check' ? { target, ...others } : others;
     const said = tool === 'browser_fill_form' ? { fields: fields.map(field => ({ name: field.name, value: safe(field.name ?? '', field.value) })) }
       : secret ? { element: input.element, text: '(left out)' }
-        : given.length ? { ...rest, values: Object.fromEntries(given.map(([name, value]) => [name, safe(name, value)])) } : rest;
+        : given.length ? { ...rest, ...(input.values ? { values: shown(input.values) } : {}), ...(batches.length ? { batches: batches.map(shown) } : {}) } : rest;
     lines.push(`${lines.length + 1}. ${tool.replace(/^browser_/, '')} ${oneLine(JSON.stringify(said), 600)}`);
     const note = (name: string, value: string | undefined) => value && lines.push(`     ${name}: ${value}`);
     if (!['browser_navigate', 'browser_fill_form', 'session_open'].includes(tool))

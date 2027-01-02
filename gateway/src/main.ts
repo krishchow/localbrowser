@@ -41,7 +41,7 @@ const toolbox = new Toolbox({
 log(live.current.reviewer ? `reviewer: on, a no means ${live.current.reviewer.on_no}` : 'reviewer: off (none in the policy file)');
 log(config.analysis ? `analysis: ${config.analysis.model} at ${config.analysis.url}` : 'analysis: off (ANALYSIS_URL is empty)');
 
-const http = createMcpHttpServer({ port: config.mcpPort, tokens: { caller: config.callerToken, agent: config.agentToken }, toolbox, log,
+const http = createMcpHttpServer({ port: config.mcpPort, tokens: { caller: config.callerToken, agent: config.agentToken }, brokerToken: config.brokerToken, toolbox, log,
   policy: () => live.status,
   extension: { status: () => ({ connected: bridge.connected, build: bridge.extensionBuild }), reload: () => bridge.reloadExtension() } });
 http.listen(config.mcpPort, '0.0.0.0', () => log(`mcp: listening on port ${config.mcpPort}, ${toolbox.list('caller').length} tools for callers`));

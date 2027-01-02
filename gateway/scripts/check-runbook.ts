@@ -10,13 +10,14 @@
 // what the button sends if you know it, as read-run.ts shows it: submit or script-form.
 // --policy names another policy file than ../policy.yaml.
 
+import { basename } from 'node:path';
 import { existsSync, readFileSync } from 'node:fs';
 import { parseArgs } from 'node:util';
 
 import { parse } from 'yaml';
 
 import { formFor } from '../src/clientPrompt.ts';
-import { asksAlways, decide, loadPolicy, siteOf } from '../src/policy.ts';
+import { asksAlways, autoStepsAllowed, decide, loadPolicy, ownWord, requiredRunbook, siteOf } from '../src/policy.ts';
 import { marksMean, parseSteps, stepLine } from '../src/runbook.ts';
 
 import type { Policy } from '../src/policy.ts';
@@ -24,14 +25,21 @@ import type { RunbookStep } from '../src/runbook.ts';
 
 // What happens at a click in this step, once the runbook is approved, in the order the gateway goes by.
 // That approval also lets the session use the site, so an "ask" rule no longer asks there.
-export function outcome(policy: Policy, step: RunbookStep, label: string, url: string, kinds: string[] = []): string {
+export function outcome(policy: Policy, step: RunbookStep, label: string, url: string, kinds: string[] = [], name = ''): string {
   const call = { role: 'caller' as const, tool: 'browser_click', readOnly: false, url, action: { kinds, label } };
   const { effect, rule } = decide(policy, call);
   if (effect === 'deny')
     return `refused (rule ${rule})`;
   if (siteOf(url) !== step.site)
     return `not covered: the step is for ${step.site}`;
-  if (rule === 'always_ask')
+  const gate = requiredRunbook(policy, url, call.action);
+  if (gate)
+    return gate.runbook === name && step.n === gate.step && step.approval === 'ask'
+      ? 'asks you: protected ASK step of the named runbook'
+      : 'blocked: requires named runbook ' + gate.runbook + ' at ASK step ' + gate.step;
+  // The built-in words are only a backup in an auto step, for a reviewer that does not say what is at stake.
+  const builtIn = rule === 'always_ask' && step.approval === 'auto' && !ownWord(policy, call);
+  if (rule === 'always_ask' && !builtIn)
     return 'asks you: always_ask covers this label';
   if (step.approval === 'ask')
     return 'asks you: the step is marked ask';
@@ -42,12 +50,15 @@ export function outcome(policy: Policy, step: RunbookStep, label: string, url: s
     return `runs WITHOUT any check: ${effect === 'allow' ? `rule ${rule} allows it` : 'no rule holds it'}`;
   if (!policy.reviewer)
     return 'a reviewer is needed: this policy has none, so the gateway refuses the runbook';
-  return policy.reviewer.auto_steps ? 'the reviewer is asked: a yes runs it' : 'the reviewer is asked, then you: auto_steps is off';
+  if (!autoStepsAllowed(policy, name))
+    return 'the reviewer is asked, then you: auto_steps is off';
+  return `the reviewer is asked: a yes runs it, unless it calls the click serious${builtIn ? ' or does not say' : ''}, or the page hides a value that does not match what it shows`;
 }
 
 function main() {
   const { values, positionals: [file] } = parseArgs({ allowPositionals: true, options: {
     value: { type: 'string', multiple: true, default: [] }, press: { type: 'string', multiple: true, default: [] },
+    as: { type: 'string' },
     policy: { type: 'string', default: new URL('../../policy.yaml', import.meta.url).pathname },
   } });
   if (!file)
@@ -58,17 +69,19 @@ function main() {
   const given = Object.fromEntries(values.value.map(text => [text.split('=')[0], text.slice(text.indexOf('=') + 1)]));
   const steps = parseSteps(raw, given);
   const policy = loadPolicy(values.policy);
+  const name = values.as ?? basename(file).replace(/\.ya?ml$/, '');
+  console.log('Simulating the named template ' + name + '. Inline plans cannot satisfy runbook gates.');
   const sites = [...new Set(steps.map(step => step.site))];
 
   console.log(`Policy: ${existsSync(values.policy) ? values.policy : 'the defaults, as there is no policy file'}\n\nThe form in the terminal (Chrome shows every step):`);
   console.log(formFor({
     sessionId: '', sessionName: title, role: 'caller', tool: 'session_runbook', site: sites.join(', '), url: '', allowSession: false, kind: 'review',
-    summary: steps.map(stepLine).join('\n'), source: `“${title}”`, explain: marksMean(policy.reviewer?.auto_steps === true), timeoutSeconds: 0,
+    summary: steps.map(stepLine).join('\n'), source: `“${title}”`, explain: marksMean(autoStepsAllowed(policy, name)), timeoutSeconds: 0,
   }).message.replace(/^/gm, '  | '));
   console.log('\nSteps:');
   for (const step of steps) {
     console.log(`  ${stepLine(step)}`);
-    const always = (step.does.match(/\b(save|delete|remove)\b/gi) ?? []).filter(word => decide(policy, { role: 'caller', tool: 'browser_click', readOnly: false, url: `https://${step.site}/`, action: { kinds: [], label: word } }).rule === 'always_ask');
+    const always = (step.does.match(/\p{L}+/gu) ?? []).filter(word => ownWord(policy, { role: 'caller', tool: 'browser_click', readOnly: false, url: `https://${step.site}/`, action: { kinds: [], label: word } }));
     if (step.approval === 'auto' && always.length)
       console.log(`     If this step presses ${always[0]}, that always asks: mark it ask.`);
   }
@@ -80,13 +93,13 @@ function main() {
     if (!step || !label || !url || siteOf(url) === 'invalid-url' || kind && kind !== 'submit' && kind !== 'script-form')
       throw new Error(`--press takes 'step | label | https address', and submit or script-form after that, not '${press}'.`);
     if (kind) {
-      console.log(`  Step ${n}, “${label}” (${kind}): ${outcome(policy, step, label, url, [kind])}`);
+      console.log(`  Step ${n}, “${label}” (${kind}): ${outcome(policy, step, label, url, [kind], name)}`);
       continue;
     }
-    const plain = outcome(policy, step, label, url);
+    const plain = outcome(policy, step, label, url, [], name);
     console.log(`  Step ${n}, “${label}”: ${plain}`);
     for (const [kind, means] of [['submit', 'If it sends a form'], ['script-form', 'If script handles its form']] as const) {
-      const then = outcome(policy, step, label, url, [kind]);
+      const then = outcome(policy, step, label, url, [kind], name);
       if (then !== plain)
         console.log(`     ${means} (${kind}): ${then}`);
     }

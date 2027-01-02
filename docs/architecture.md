@@ -44,12 +44,13 @@ caller (you, your assistants)                  agent host (optional)
   to a person; `prompt_in_client: false` turns it off.
 - **Approvals are decided at the browser**, never by the agent, and by a caller only through a form its user answers. OpenCode gets no
   `ask` rules of its own, because an ask there would stall an unattended run.
-- **A runbook moves the approval forward, it does not remove it.** A person approves the words of each step
+- **A runbook moves the approval forward, it does not remove it.** A person approves the words of each step,
+  or has listed the repository whose published runbooks they accept (`trusted_playbook_repos`)
   (`gateway/src/runbook.ts`). The reviewer then compares the button, and the page around it
   (`gateway/src/around.ts`), with those words. Its yes counts once, for a click on a named button, and only when
   the gateway could read everything there is to see and the page is unchanged. Anything else goes to the person.
-- **Hidden fields are named to the reviewer, never shown.** Their values are often tokens. So a step check
-  cannot tell that a hidden field sends something else than the page shows.
+- **Hidden fields are named to the reviewer, never shown.** Their values are often tokens. The gateway
+  compares them with the page itself (`gateway/src/hidden.ts`) and asks the person when they do not match.
 - **No evasion.** A site that refuses automated agents stays refused.
 
 ## The bridge

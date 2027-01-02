@@ -16,6 +16,7 @@ services:
       - "127.0.0.1:${BRIDGE_PORT:-8788}:8788"
     volumes:
       - ${POLICY_FILE:-./policy.yaml}:/config/policy.yaml:ro
+      - ./runbooks:/config/runbooks:ro
       - gateway-data:/data
     restart: unless-stopped
 

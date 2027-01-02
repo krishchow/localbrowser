@@ -39,6 +39,8 @@ export class TabRegistry {
     });
     listeners.add(chrome.debugger.onDetach, (source, reason) => {
       this._tabs.get(source.tabId!)?.didDetachDebugger(reason);
+      if (reason === 'canceled_by_user')
+        this._tabs.forEach(tab => tab.cancelRecovery());
     });
   }
 

@@ -3,6 +3,10 @@
 import { appendFile, mkdir } from 'node:fs/promises';
 import { dirname } from 'node:path';
 
+import { withoutValues } from './action.ts';
+
+import type { Stakes } from './reviewer.ts';
+
 export type AuditEvent = {
   role: string;
   tool: string;
@@ -15,15 +19,15 @@ export type AuditEvent = {
   // What the gateway read the action to be. Form values are never recorded.
   action?: { verb: string, label: string, kinds: string[] };
   // What the reviewer answered, without its reason, which can quote the page. `step` and `mark` only when a runbook step was
-  // current; `covered` when that step let the action run unasked; `why` is a code for what kept an auto step from it.
-  review?: { verdict: 'yes' | 'no' | 'none', step?: number, mark?: 'auto' | 'ask', covered: boolean, why?: string };
+  // current; `stakes` when it said what is at stake; `covered` when that step let the action run unasked; `why` is a code for what kept an auto step from it.
+  review?: { verdict: 'yes' | 'no' | 'none', stakes?: Stakes, step?: number, mark?: 'auto' | 'ask', covered: boolean, why?: string };
   ok?: boolean;
   error?: string;
   ms?: number;
 };
 
 // Arguments that can carry what the user would type: passwords, card numbers, messages.
-const REDACTED_KEYS = new Set(['text', 'value', 'values', 'fields', 'code', 'function', 'paths']);
+const REDACTED_KEYS = new Set(['text', 'value', 'values', 'batches', 'fields', 'code', 'function', 'paths']);
 
 export function summarizeArgs(args: Record<string, unknown>): Record<string, unknown> {
   const summary: Record<string, unknown> = {};
@@ -50,7 +54,7 @@ export class AuditLog {
   }
 
   record(event: AuditEvent): void {
-    const line = JSON.stringify({ ts: new Date().toISOString(), ...event }) + '\n';
+    const line = JSON.stringify({ ts: new Date().toISOString(), ...event, ...event.url ? { url: withoutValues(event.url) } : {} }) + '\n';
     void this._ready.then(() => appendFile(this._path, line)).catch(error => this._onError(`audit: cannot write ${this._path}: ${error.message}`));
   }
 }

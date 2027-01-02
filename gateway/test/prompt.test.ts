@@ -29,7 +29,7 @@ const APPROVAL: ApprovalRequest = { sessionId: 's-1', sessionName: 'shop', role:
 
 test('the form is the question and an answer', () => {
   const form = formFor(REVIEW);
-  assert.equal(form.message, 'Click “Place order” on shop.example?\nWhat changed on the page is not known. Look at Chrome before you answer.');
+  assert.equal(form.message, 'Click “Place order” on shop.example?\nWhat changed on the page is not known. Look at Chrome before you answer.\nClient: the Continue button');
   assert.deepEqual((form.requestedSchema.properties.decision as any).enum, ['approve', 'reject']);
   assert.ok(form.requestedSchema.properties.note);
   // Only site access starts on an answer.
@@ -49,17 +49,24 @@ test('the form is four lines at most, with what changed in them', () => {
   const added = (n: number, after: string): Change => ({ field: `URIs ${n}`, kind: 'added', after });
   // Two long addresses: a line each, whole.
   assert.deepEqual(review([added(1, uri('staging')), added(2, uri('www'))]), [
-    'Click “Save” on shop.example?', '2 added, 0 changed, 0 removed, 114 unchanged.', `Added URIs 1: ${uri('staging')}`, `Added URIs 2: ${uri('www')}`,
+    'Click “Save” on shop.example?', '2 first seen, 0 changed, 0 removed, 114 unchanged.', `Added URIs 1: ${uri('staging')}`, `Added URIs 2: ${uri('www')}`,
   ]);
   // More than fit: the count says so, and where the rest is.
   assert.deepEqual(review([added(1, 'a'), added(2, 'b'), { field: 'URIs 3', kind: 'removed', before: 'c' }]).slice(1), [
-    '2 added, 0 changed, 1 removed, 114 unchanged.', 'Added URIs 1: a', 'and 2 more. See them in Chrome before you answer.',
+    '2 first seen, 0 changed, 1 removed, 114 unchanged.', 'Added URIs 1: a', 'and 2 more. See them in Chrome before you answer.',
   ]);
   // Line breaks in a value or a label cannot push a change out of sight.
   assert.equal(review([added(1, 'a\n\n\n\nb\u2028c')])[2], 'Added URIs 1: a b c');
   assert.equal(review([added(1, 'a')], { facts: { verb: 'Click', kinds: [], label: 'Save\n\n\n\nx' } }).length, 3);
   assert.match(review([added(1, 'a')], { analysis: { model: 'm', verdict: 'differs', notes: [] } })[0], /DOES NOT MATCH/);
   assert.equal(review([], {}, { summary: 'Adds\ntwo' })[2], 'The client says: Adds two');
+  const queued = review([], { plan: { number: 1, total: 2, goal: 'Update a title', upcoming: ['2. Save the title'] }, claim: 'Focus title' });
+  assert.deepEqual(queued.slice(2), ['Client: Focus title', 'Next: 2. Save the title']);
+  const warning = review([], { reviewer: { verdict: 'no', reason: 'Unexpected recipient. ' + 'Long detail. '.repeat(40) } });
+  assert.match(warning[0], /NO. Unexpected recipient. More in Chrome./);
+  assert.doesNotMatch(warning[0], /Long detail/);
+  const serious = review([], { reviewer: { verdict: 'no', stakes: 'serious', reason: 'x'.repeat(500) } });
+  assert.match(serious[0], /NO, and SERIOUS. More in Chrome/);
   // An ordinary click or typing names its target.
   const step = (facts: object) => formFor({ ...APPROVAL, tool: 'browser_click', evidence: { facts: { kinds: [], ...facts } as any, reasons: [] } }).message.split('\n');
   assert.deepEqual(step({ verb: 'Click', label: 'Add URI' }), ['Click “Add URI” on news.example?', 'Asked by this client, session “shop”.', '“Allow for this session” covers later steps on this site, except those your policy holds.']);
@@ -247,4 +254,68 @@ test('over HTTP a waiting tool call puts the form to a client that shows forms, 
     http.closeAllConnections();
     http.close();
   }
+});
+
+test('serial client decisions never leave a competing approval open', async () => {
+  const made = fakeBridge();
+  const approvals = new Approvals(made.bridge, 5);
+  for (const decision of ['approve', 'reject', 'review in Chrome']) {
+    const client: ClientPrompt = async form => {
+      assert.ok(JSON.stringify(form.requestedSchema).includes('review in Chrome'));
+      assert.equal(made.open.size, 0);
+      return { action: 'accept', content: { decision } };
+    };
+    client.onePrompt = true;
+    const pending = approvals.ask({ ...REVIEW, client });
+    await settle();
+    if (decision === 'review in Chrome') {
+      assert.equal(made.open.size, 1);
+      [...made.open.values()][0].resolve({ decision: 'deny' });
+    }
+    assert.equal((await pending).answer, decision === 'approve' ? 'once' : 'deny');
+    assert.equal(approvals.pending, 0);
+  }
+});
+
+test('serial prompts cannot extend the deadline or reopen a declined form', async t => {
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const made = fakeBridge();
+  const approvals = new Approvals(made.bridge, 5);
+  let hidden = 0;
+  made.bridge.setVisible = async (id: string, visible: boolean) => {
+    assert.equal(id, REVIEW.showSession);
+    assert.equal(visible, false);
+    ++hidden;
+  };
+  const client: ClientPrompt = async () => ({ action: 'decline' });
+  client.onePrompt = true;
+  const denied = await approvals.ask({ ...REVIEW, client, hideAfter: true });
+  assert.equal(denied.answer, 'deny');
+  assert.equal(denied.byUser, true);
+  assert.equal(hidden, 1);
+  const late: ClientPrompt = async () => {
+    t.mock.timers.tick(5001);
+    return { action: 'accept', content: { decision: 'approve' } };
+  };
+  late.onePrompt = true;
+  const expired = await approvals.ask({ ...REVIEW, client: late });
+  assert.equal(expired.answer, 'deny');
+  assert.equal(expired.timedOut, true);
+  assert.equal(made.open.size, 0);
+  const handoff: ClientPrompt = async () => {
+    t.mock.timers.tick(3550);
+    return { action: 'accept', content: { decision: 'review in Chrome', note: 'Before handoff.' } };
+  };
+  handoff.onePrompt = true;
+  let timeout = 0;
+  made.bridge.request = async (name: string, _args: object, timeoutMs: number) => {
+    if (name === 'approval.request')
+      timeout = timeoutMs;
+    return { decision: 'deny' };
+  };
+  const rejected = await approvals.ask({ ...REVIEW, client: handoff });
+  assert.equal(timeout, 1450);
+  assert.equal(rejected.answer, 'deny');
+  assert.equal(rejected.note, 'Before handoff.');
+  assert.equal(approvals.pending, 0);
 });

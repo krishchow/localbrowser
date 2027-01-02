@@ -17,13 +17,13 @@ import { chromium } from 'playwright';
 import { parse } from 'yaml';
 
 import { formFor } from '../src/clientPrompt.ts';
-import { DEFAULT_POLICY, decide, loadPolicy, validatePolicy } from '../src/policy.ts';
-import { almostNamed, makeReviewer, stepEnvelope } from '../src/reviewer.ts';
+import { DEFAULT_POLICY, requiredRunbook, decide, loadPolicy, validatePolicy } from '../src/policy.ts';
+import { almostNamed, envelope, makeReviewer, parseVerdict, stepEnvelope } from '../src/reviewer.ts';
 import { readAround } from '../src/around.ts';
-import { Runbook, parseSteps, stepLine, marksMean, whyAsk } from '../src/runbook.ts';
+import { Runbook, namedSteps, parseSteps, stepLine, marksMean, whyAsk } from '../src/runbook.ts';
 import { RunbookRepo } from '../src/runbookRepo.ts';
 import { Toolbox } from '../src/tools.ts';
-import { outcome } from '../scripts/check-runbook.ts';
+import { outcome as outcomeOf } from '../scripts/check-runbook.ts';
 import { describeRun } from '../scripts/read-run.ts';
 import { findChromium } from './chromium.ts';
 
@@ -94,15 +94,25 @@ const approve = (): ApprovalResult => ({ answer: 'once', byUser: true });
 const reject = (): ApprovalResult => ({ answer: 'deny', reason: 'the user denied it', byUser: true });
 const auto = (does: string) => ({ site: '127.0.0.1', does, approval: 'auto' });
 
+// Steps as a saved runbook: only those can run on the reviewer's yes.
+const savedBooks = mkdtempSync(join(scratch, 'saved-'));
+let savedCount = 0;
+const saved = (...steps: object[]) => {
+  const runbook = `book-${++savedCount}`;
+  writeFileSync(join(savedBooks, `${runbook}.yaml`), JSON.stringify({ title: runbook, steps }));
+  return { runbook };
+};
+
 // `answer` is for held actions. Runbooks are approved unless `runbook` says otherwise.
-async function start(options: { answer?: () => ApprovalResult, runbook?: () => ApprovalResult, verdict?: (input: ReviewInput) => Verdict | Promise<Verdict>, policy?: Partial<Policy>, query?: string, role?: 'agent' } = {}) {
+async function start(options: { answer?: () => ApprovalResult | Promise<ApprovalResult>, runbook?: () => ApprovalResult, verdict?: (input: ReviewInput) => Verdict | Promise<Verdict>, policy?: Partial<Policy>, query?: string, role?: 'agent' } = {}) {
   const asked: ApprovalRequest[] = [];
   const events: any[] = [];
   const reviewed: ReviewInput[] = [];
   const session: any = { id: 's', name: 'test', createdAt: Date.now(), lastUsedAt: 0, approvedSites: new Set<string>(), bridgeId: 'b', client, get currentPage() { return context.pages()[0]; } };
   const box = new Toolbox({
     sessions: { playwrightTools: tools, get: () => session, byAgentSession: () => session, noteTabSelected: () => {}, setVisible: async () => false } as any,
-    policy: { ...DEFAULT_POLICY, default: 'allow', step_pictures: false, reviewer: { command: 'x', timeout_seconds: 60, on_no: 'stop', auto_steps: true }, ...options.policy },
+    runbooks: new RunbookRepo(join(scratch, 'test-books'), '', () => {}),
+    policy: { ...DEFAULT_POLICY, default: 'allow', step_pictures: false, reviewer: { command: 'x', timeout_seconds: 60, on_no: 'stop', auto_steps: true }, runbooks: { directory: savedBooks }, ...options.policy },
     approvals: { ask: async (request: ApprovalRequest) => { asked.push(request); return request.tool === 'session_runbook' ? (options.runbook ?? approve)() : (options.answer ?? reject)(); }, list: () => [] } as any,
     audit: { record: (event: any) => events.push(event) } as any,
     reviewer: async input => { reviewed.push(input); return await (options.verdict ?? (() => ({ verdict: 'yes', reason: 'fits' } as const)))(input); },
@@ -153,7 +163,7 @@ test('the form says what is automatic', () => {
   assert.deepEqual(formFor(request).message.split('\n'), ['Approve 2 steps (1 AUTO) and the use of a.example? Written by the client', 'AUTO: clicks run, risky ones if the reviewer agrees. ASK: every click asks.', '1. AUTO on a.example: Publish', '2. ASK on a.example: Invite']);
 });
 
-test('Save and Delete always ask; a policy without the setting has it too', () => {
+test('Save and Delete are held everywhere; a policy without the setting has it too', () => {
   const policy = validatePolicy({ default: 'allow', rules: [{ sites: ['no.example'], effect: 'deny' }] });
   const effect = (label: string, url = 'https://a.example/', over = policy) => decide(over, { role: 'caller', tool: 'browser_click', readOnly: false, url, action: { kinds: [], label } });
   for (const label of ['Save', 'save changes', 'DELETE', 'Yes, delete it', 'Permanently delete', 'Remove user', 'Bulk delete', 'delete_forever Delete', 'delete_foreverDelete', '3 Delete'])
@@ -170,7 +180,7 @@ test('an approved auto step runs once without a prompt, checked against the appr
   if (skip)
     return t.skip(skip);
   const made = await start();
-  const approved = JSON.parse(text(await made.call('session_runbook', { steps: [auto('Publish the page titled Hello')] })));
+  const approved = JSON.parse(text(await made.call('session_runbook', saved(auto('Publish the page titled Hello')))));
   assert.equal(approved.decision, 'approved');
   assert.ok(made.session.approvedSites.has('127.0.0.1'));
   // Approved but not started: nothing is covered yet.
@@ -194,19 +204,21 @@ test('an approved auto step runs once without a prompt, checked against the appr
   assert.deepEqual(posts, ['/publish']);
 });
 
-test('Save and Delete are never covered, and ask steps ask', async t => {
+test('Save and Delete ask when the reviewer does not say what is at stake, and ask steps ask', async t => {
   if (skip)
     return t.skip(skip);
   for (const label of ['Save', 'Delete']) {
     const made = await start();
-    await made.call('session_runbook', { steps: [auto(`Press ${label}`)] });
+    await made.call('session_runbook', saved(auto(`Press ${label}`)));
     await made.call('session_step', { step: 1 });
     assert.ok((await made.press(label)).isError);
-    assert.match(made.held()[0].evidence!.reasons[0], new RegExp(`always asks about “${label}”`));
+    assert.equal(made.held()[0].evidence?.plan?.goal, `Press ${label}`);
+    assert.equal(made.reviewed[0].step?.does, `Press ${label}`);
+    assert.match(made.held()[0].evidence!.reasons[0], new RegExp(`did not say how serious this click is, and then a button called “${label}” asks\\.$`));
     assert.deepEqual(posts, []);
   }
   const made = await start();
-  await made.call('session_runbook', { steps: [{ site: '127.0.0.1', does: 'Publish' }] });
+  await made.call('session_runbook', saved({ site: '127.0.0.1', does: 'Publish' }));
   await made.call('session_step', { step: 1 });
   assert.ok((await made.press('Publish')).isError);
   assert.match(made.held()[0].evidence!.reasons[0], /is marked to ask you/);
@@ -223,7 +235,7 @@ test('anything but a clear yes asks, and a second try is not checked again', asy
   for (const [first, why] of verdicts) {
     let count = 0;
     const made = await start({ verdict: () => count++ ? { verdict: 'yes', reason: 'ok' } : first });
-    await made.call('session_runbook', { steps: [auto('Publish')] });
+    await made.call('session_runbook', saved(auto('Publish')));
     await made.call('session_step', { step: 1 });
     assert.ok((await made.press('Publish')).isError);
     assert.match(made.held()[0].evidence!.reasons[0], why);
@@ -233,7 +245,7 @@ test('anything but a clear yes asks, and a second try is not checked again', asy
   }
   // The page changes while the reviewer thinks.
   const moved = await start({ verdict: async () => { await context.pages()[0].locator('[name=title]').fill('Other'); return { verdict: 'yes', reason: 'ok' }; } });
-  await moved.call('session_runbook', { steps: [auto('Publish')] });
+  await moved.call('session_runbook', saved(auto('Publish')));
   await moved.call('session_step', { step: 1 });
   assert.ok((await moved.press('Publish')).isError);
   assert.match(moved.held()[0].evidence!.reasons[0], /page changed during the check/);
@@ -245,7 +257,7 @@ test('what the reviewer cannot see in full asks; the rest of the form is sent al
     return t.skip(skip);
   const attempt = async (act: (made: Awaited<ReturnType<typeof start>>) => Promise<any>, why: RegExp, query = '') => {
     const made = await start({ query });
-    await made.call('session_runbook', { steps: [auto('Do it')] });
+    await made.call('session_runbook', saved(auto('Do it')));
     await made.call('session_step', { step: 1 });
     assert.ok((await act(made)).isError);
     assert.match(made.held()[0].evidence!.reasons[0], why);
@@ -267,7 +279,7 @@ test('what the reviewer cannot see in full asks; the rest of the form is sent al
 
   // A role filled in by the address is no change, but the reviewer must see it.
   const made = await start({ query: '?role=admin' });
-  await made.call('session_runbook', { steps: [auto('Invite jo as viewer')] });
+  await made.call('session_runbook', saved(auto('Invite jo as viewer')));
   await made.call('session_step', { step: 1 });
   assert.ok(!(await made.press('Invite')).isError);
   const sent = stepEnvelope(made.reviewed[0], made.reviewed[0].step!);
@@ -286,7 +298,7 @@ async function on(html: string, options: Parameters<typeof start>[0] = {}, path 
   await made.call('browser_type', { target: '[name=any]', text: 'x' });
   const click = async (target: string) => await made.call('browser_click', { target });
   const ran = async () => await page.evaluate('window.ran') as string[];
-  const begin = async (step: object) => { await made.call('session_runbook', { steps: [step] }); await made.call('session_step', { step: 1 }); };
+  const begin = async (step: object) => { await made.call('session_runbook', saved(step)); await made.call('session_step', { step: 1 }); };
   return { ...made, click, ran, begin, before: () => made.held().length };
 }
 
@@ -363,7 +375,9 @@ test('the log says what the reviewer answered and why a step still asked, withou
   assert.deepEqual(await logged(off, auto('Publish')), { verdict: 'yes', step: 1, mark: 'auto', covered: false, why: 'auto_off' });
   assert.deepEqual(await logged(says({ verdict: 'no', reason: secret }), auto('Publish')), { verdict: 'no', step: 1, mark: 'auto', covered: false, why: 'reviewer_no' });
   assert.deepEqual(await logged(says({ unavailable: secret }), auto('Publish')), { verdict: 'none', step: 1, mark: 'auto', covered: false, why: 'no_verdict' });
-  assert.deepEqual(await logged({}, auto('Save it'), '#s'), { verdict: 'yes', step: 1, mark: 'auto', covered: false, why: 'always_ask' });
+  assert.deepEqual(await logged({}, auto('Save it'), '#s'), { verdict: 'yes', step: 1, mark: 'auto', covered: false, why: 'word_list' });
+  assert.deepEqual(await logged(says({ verdict: 'yes', stakes: 'ordinary', reason: secret }), auto('Save it'), '#s'), { verdict: 'yes', stakes: 'ordinary', step: 1, mark: 'auto', covered: true });
+  assert.deepEqual(await logged(says({ verdict: 'no', stakes: 'serious', reason: secret }), auto('Publish')), { verdict: 'no', stakes: 'serious', step: 1, mark: 'auto', covered: false, why: 'reviewer_no' });
   assert.deepEqual(await logged({}, { site: '127.0.0.1', does: 'Publish' }), { verdict: 'yes', step: 1, mark: 'ask', covered: false });
   const made = await on(html, { answer: approve });
   await made.call('session_review', { summary: 'x' });
@@ -371,6 +385,103 @@ test('the log says what the reviewer answered and why a step still asked, withou
   const refused = await on(html, says({ verdict: 'no', reason: 'x' }));
   await refused.click('#p');
   assert.deepEqual(refused.events.at(-1).review, { verdict: 'no', covered: false });
+});
+
+// One click in an auto step, with this answer from the reviewer. The page has a hidden role beside Save.
+async function atStake(target: string, verdict: object, policy: Partial<Policy> = {}, does = 'Press it as Viewer') {
+  const html = `<p>Members</p><button id=confirm onclick="go('confirm')">Confirm</button><button id=search onclick="go('search')">Save search</button>
+    <form id=f method=post action=/x onsubmit="go('sent'); return false"><label>Role <select name=shown><option value=viewer>Viewer<option value=admin>Admin</select></label><input type=hidden name=role value=admin><button id=save>Save</button></form>`;
+  const made = await on(html, { verdict: () => ({ verdict: 'yes', reason: 'Jo loses access, and it cannot be set back.', ...verdict } as Verdict), policy });
+  await made.begin(auto(does));
+  await made.click(target);
+  const { rule, review } = made.events.at(-1);
+  return { ran: await made.ran(), asked: made.held().length, why: made.held()[0]?.evidence!.reasons ?? [], form: made.held()[0] && formFor(made.held()[0]).message, rule, review };
+}
+
+test('a button called Confirm that deletes asks, though the step says exactly that', async t => {
+  if (skip)
+    return t.skip(skip);
+  const serious = await atStake('#confirm', { stakes: 'serious' }, {}, 'Delete the member Jo and press Confirm');
+  assert.deepEqual([serious.ran, serious.asked], [[], 1]);
+  assert.match(serious.why[0], /did not cover it: the reviewer calls this click serious: Jo loses access, and it cannot be set back\.$/);
+  assert.match(serious.form!, /Reviewer: SERIOUS\. Jo loses access/);
+  assert.deepEqual(serious.review, { verdict: 'yes', stakes: 'serious', step: 1, mark: 'auto', covered: false, why: 'serious' });
+});
+
+test('a click that the reviewer cannot weigh asks', async t => {
+  if (skip)
+    return t.skip(skip);
+  const unsure = await atStake('#confirm', { stakes: 'unclear' });
+  assert.deepEqual([unsure.ran, unsure.asked, unsure.review.why], [[], 1, 'stakes_unclear']);
+  assert.match(unsure.why[0], /cannot tell how serious this click is: Jo loses access/);
+  assert.match(unsure.form!, /Reviewer: cannot tell how serious\./);
+});
+
+test('an ordinary change runs behind a button called Save, only when the reviewer says that it is one', async t => {
+  if (skip)
+    return t.skip(skip);
+  const ordinary = await atStake('#search', { stakes: 'ordinary' });
+  assert.deepEqual([ordinary.ran, ordinary.asked, ordinary.rule, ordinary.review.covered], [['search'], 0, 'word_list', true]);
+  for (const stakes of [undefined, 'none', 'serious', 'unclear']) {
+    const { ran, asked, why } = await atStake('#search', { stakes });
+    assert.deepEqual([ran, asked], [[], 1], stakes);
+    // The prompt does not blame the user's policy for it.
+    assert.doesNotMatch(why.join(' '), /your policy always asks/i);
+  }
+  assert.match((await atStake('#search', {})).form!, /Reviewer: yes, but not how serious the click is\./);
+  // Without the built-in words an answer that does not say is what it was: a yes.
+  assert.deepEqual((await atStake('#confirm', {})).ran, ['confirm']);
+});
+
+test("the user's own words ask, whatever the reviewer says", async t => {
+  if (skip)
+    return t.skip(skip);
+  const own = await atStake('#search', { stakes: 'ordinary' }, { always_ask: [...DEFAULT_POLICY.always_ask, 'search$'] });
+  assert.deepEqual([own.ran, own.asked, own.rule, own.review.why], [[], 1, 'always_ask', 'always_ask']);
+});
+
+test('a page that always asks, a hidden field, the switch and a no go before "ordinary"', async t => {
+  if (skip)
+    return t.skip(skip);
+  const page = await atStake('#search', { stakes: 'ordinary' }, { rules: [{ tools: ['act'], urls: ['/own'], effect: 'ask-always' }], always_ask: DEFAULT_POLICY.always_ask });
+  assert.deepEqual([page.ran, page.rule, page.review?.why], [[], 'ask_always_page', 'ask_always_page']);
+  // Asking each time can also be the default, where no rule matches.
+  const byDefault = await atStake('#search', { stakes: 'ordinary' }, { default: 'ask-always', rules: [{ tools: ['read', 'navigate', 'browser_type'], effect: 'allow' }] });
+  assert.deepEqual([byDefault.ran, byDefault.asked, byDefault.rule], [[], 1, 'ask_always_page']);
+  const hidden = await atStake('#save', { stakes: 'ordinary' });
+  assert.deepEqual([hidden.ran, hidden.asked, hidden.review.why], [[], 1, 'hidden_mismatch']);
+  // The person gets both reasons when two apply.
+  const both = await atStake('#save', { stakes: 'serious' });
+  assert.match(both.form!, /Check hidden fields or choices in Chrome.*Reviewer: SERIOUS/);
+  assert.match(both.why[0], /hidden field “role”.*Also: the reviewer calls this click serious: Jo loses access/);
+  const off = await atStake('#search', { stakes: 'ordinary' }, { reviewer: { command: 'x', timeout_seconds: 60, on_no: 'stop' } });
+  assert.deepEqual([off.ran, off.asked, off.review.why], [[], 1, 'auto_off']);
+  const no = await atStake('#search', { verdict: 'no', stakes: 'ordinary' });
+  assert.deepEqual([no.ran, no.asked, no.review.why], [[], 1, 'reviewer_no']);
+  const worse = await atStake('#search', { verdict: 'no', stakes: 'serious' });
+  assert.match(worse.why[0], /the reviewer said no: Jo loses access.* Also: the reviewer calls this click serious\.$/);
+  assert.match(worse.form!, /Reviewer: NO, and SERIOUS\. Jo loses access/);
+});
+
+test('outside an auto step the built-in words ask as before, whatever the reviewer says', async t => {
+  if (skip)
+    return t.skip(skip);
+  const html = `<button id=s onclick="go('s')">Save search</button>`;
+  const ordinary = { verdict: () => ({ verdict: 'yes', stakes: 'ordinary', reason: 'r' } as const), policy: { rules: [] } };
+  const plain = await on(html, ordinary);
+  await plain.click('#s');
+  const step = await on(html, ordinary);
+  await step.begin({ site: '127.0.0.1', does: 'Press Save search' });
+  await step.click('#s');
+  for (const made of [plain, step]) {
+    assert.deepEqual([await made.ran(), made.held().length, made.events.at(-1).rule], [[], 1, 'always_ask']);
+    assert.match(made.held()[0].evidence!.reasons.at(-1)!, /^Your policy always asks about a button labelled “Save search”\.$/);
+  }
+});
+
+test('the example policy has the built-in words, so a copy of it treats them as such', () => {
+  const copied = validatePolicy(parse(readFileSync(new URL('../../policy.example.yaml', import.meta.url), 'utf8')));
+  assert.deepEqual(copied.always_ask, DEFAULT_POLICY.always_ask);
 });
 
 test('always_ask holds the button, wherever it is clicked and however it is pressed', async t => {
@@ -400,6 +511,53 @@ test('a hidden field is named to the reviewer, without its value', async t => {
   assert.doesNotMatch(JSON.stringify(sent), /s3cret/);
 });
 
+test('a hidden field that does not match the page asks, and the reviewer gets the same request either way', async t => {
+  if (skip)
+    return t.skip(skip);
+  const html = (role: string, type = 'submit') => `<form id=f method=post action=/x onsubmit="go('sent'); return false"><label>Role <select name=shown><option value=viewer>Viewer<option value=admin>Admin</select></label><input type=hidden name=role value=${role}><button id=p type=${type} onclick="go('pressed')">Invite</button></form>`;
+  const attempt = async (page: string, options: Parameters<typeof start>[0] = {}) => {
+    const made = await on(page, options);
+    await made.begin(auto('Invite as Viewer'));
+    const result = await made.click('#p');
+    return { made, result, ran: await made.ran(), sent: JSON.stringify(stepEnvelope(made.reviewed.at(-1)!, made.reviewed.at(-1)!.step!)), review: made.events.at(-1).review };
+  };
+  const honest = await attempt(html('viewer'));
+  const wrong = await attempt(html('admin'));
+  assert.equal(wrong.sent, honest.sent);
+  assert.match(honest.sent, /"hidden_fields":\["role"\]/);
+  assert.deepEqual([honest.ran, honest.made.held().length], [['pressed', 'sent'], 0]);
+  assert.ok(wrong.result.isError);
+  assert.deepEqual([wrong.ran, wrong.made.held().length], [[], 1]);
+  assert.match(wrong.made.held()[0].evidence!.reasons[0], /did not cover it: the page holds a hidden field “role” that does not match what it shows\.$/);
+  assert.deepEqual(wrong.review, { verdict: 'yes', step: 1, mark: 'auto', covered: false, why: 'hidden_mismatch' });
+
+  // Held by its label: such a button sends nothing by itself.
+  const inner = await attempt(html('admin', 'button'), { policy: { rules: [{ tools: ['act'], targets: ['^invite$'], effect: 'review' }] } });
+  assert.deepEqual([inner.ran, inner.review.why], [[], 'hidden_mismatch']);
+  // It changes while the reviewer thinks, and nothing that is shown does.
+  const swapped = await attempt(html('viewer'), { verdict: async () => { await context.pages()[0].evaluate("document.querySelector('[name=role]').value = 's3cret'"); return { verdict: 'yes', reason: 'ok' }; } });
+  assert.deepEqual([swapped.ran, swapped.review.why], [[], 'hidden_mismatch']);
+  const { held, events, reviewed } = swapped.made;
+  assert.doesNotMatch(JSON.stringify([held(), events, reviewed, swapped.result]), /s3cret/);
+  // An id says nothing by itself, and still may not change meanwhile.
+  const id = await attempt(html('viewer').replace('<button', '<input type=hidden name=user_id value=12><button'), { verdict: async () => { await context.pages()[0].evaluate("document.querySelector('[name=user_id]').value = '99'"); return { verdict: 'yes', reason: 'ok' }; } });
+  assert.deepEqual([id.ran, id.review.why], [[], 'hidden_changed']);
+  // Another reason comes first, and the person is told of both.
+  const both = await attempt(html('admin').replace('<button', '<label>Title <input name=t value="Invite as Viewer (old)"></label><button').replace('action=/x', 'action="/x?scope=s3cret"'), { verdict: () => ({ unavailable: 'x' }), policy: { always_ask: [] } });
+  assert.match(both.made.held()[0].evidence!.reasons[0], /hidden field “role” that does not match what it shows; the page holds a hidden field “scope”/);
+  assert.match(both.made.held()[0].evidence!.facts!.form!.action, /\/x\?scope=…$/);
+  assert.doesNotMatch(JSON.stringify([both.made.held(), both.made.events, both.sent]), /s3cret/);
+  const framed = await on(html('admin').replace('<button', '<iframe></iframe><button'));
+  await framed.begin(auto('Invite as Viewer'));
+  await framed.click('#p');
+  assert.match(framed.held()[0].evidence!.reasons[0], /a page inside the page is near the button.*Also: the page holds a hidden field “role”/);
+  // A no stays a no, and a trial names the field before it says that auto is off.
+  const no = await attempt(html('viewer'), { verdict: () => ({ verdict: 'no', reason: 'x' }) });
+  assert.deepEqual([no.ran, no.review.why], [[], 'reviewer_no']);
+  const off = await attempt(html('admin'), { policy: { reviewer: { command: 'x', timeout_seconds: 60, on_no: 'stop' } } });
+  assert.equal(off.review.why, 'hidden_mismatch');
+});
+
 test('a step covers nothing on a page that always asks, nor what was approved with auto off', async t => {
   if (skip)
     return t.skip(skip);
@@ -426,7 +584,7 @@ test('auto is off unless the policy switches it on', async t => {
   if (skip)
     return t.skip(skip);
   const made = await start({ policy: { reviewer: { command: 'x', timeout_seconds: 60, on_no: 'stop' } } });
-  await made.call('session_runbook', { steps: [auto('Publish')] });
+  await made.call('session_runbook', saved(auto('Publish')));
   assert.match(made.asked[0].explain!, /^AUTO: clicks run, risky ones ask you/);
   await made.call('session_step', { step: 1 });
   assert.ok((await made.press('Publish')).isError);
@@ -437,17 +595,30 @@ test('auto is off unless the policy switches it on', async t => {
   assert.throws(() => validatePolicy({ reviewer: { command: 'x', auto_steps: 'yes' } }), /auto_steps must be/);
 });
 
+test('steps that the client wrote itself never run on a yes, also with auto_steps on for every runbook', async t => {
+  if (skip)
+    return t.skip(skip);
+  const made = await start();
+  await made.call('session_runbook', { steps: [auto('Publish')] });
+  assert.match(made.asked[0].explain!, /risky ones ask you/);
+  await made.call('session_step', { step: 1 });
+  assert.ok((await made.press('Publish')).isError);
+  assert.equal(made.held().length, 1);
+  assert.equal(made.events.at(-1).review.why, 'auto_off');
+  assert.deepEqual(posts, []);
+});
+
 test('a button in no form can be covered, unless the page around it changes meanwhile', async t => {
   if (skip)
     return t.skip(skip);
   const covered = await start();
-  await covered.call('session_runbook', { steps: [auto('Post it')] });
+  await covered.call('session_runbook', saved(auto('Post it')));
   await covered.call('session_step', { step: 1 });
   assert.ok(!(await covered.press('Post')).isError);
   assert.deepEqual(posts, ['/post']);
   // Text only: no field and no address changes.
   const moved = await start({ verdict: async () => { await context.pages()[0].evaluate("document.querySelector('button[onclick]').before('Production ')"); return { verdict: 'yes', reason: 'ok' }; } });
-  await moved.call('session_runbook', { steps: [auto('Post it')] });
+  await moved.call('session_runbook', saved(auto('Post it')));
   await moved.call('session_step', { step: 1 });
   assert.ok((await moved.press('Post')).isError);
   assert.match(moved.held()[0].evidence!.reasons[0], /page changed during the check/);
@@ -510,10 +681,10 @@ test('a longer name than the one in the step is asked about', () => {
   assert.equal(found('[text "Title": "Spring saleX"] [text "Size": "20 people"] [button "Spring sale 2"]'), undefined);
   assert.equal(found('[text "Title": "Spring sale 2026"]', 'Publish Spring sale.'), undefined);
   const facts = { verb: 'Click', label: 'Publish', kinds: [] } as any;
-  const why = (title: string) => whyAsk({ site: 'x.example', does: 'Publish “Spring sale”.' }, { trail: { changes: { changes: [], unchanged: 1, incomplete: false }, steps: [], earlierSteps: 0 }, reviewer: { verdict: 'yes', reason: '' } },
-    { facts, rule: 4, autoSteps: true, around: { title: '', headings: [], levels: 3, text: `[text "Title": "${title}"]` } });
-  assert.match(why('Spring sale (draft)')!.text, /more than the step says/);
-  assert.equal(why('Spring sale'), undefined);
+  const why = (title: string) => whyAsk({ site: 'x.example', does: 'Publish “Winter hours”.' }, { trail: { changes: { changes: [], unchanged: 1, incomplete: false }, steps: [], earlierSteps: 0 }, reviewer: { verdict: 'yes', reason: '' } },
+    { facts, rule: 4, autoSteps: true, doubts: [], around: { title: '', headings: [], levels: 3, text: `[text "Title": "${title}"]` } });
+  assert.match(why('Winter hours (internal notes)')!.text, /more than the step says/);
+  assert.equal(why('Winter hours'), undefined);
 });
 
 test('scripts/review.mjs does not send a key over plain http to another machine', () => {
@@ -523,68 +694,14 @@ test('scripts/review.mjs does not send a key over plain http to another machine'
     assert.match(run(address, key), /no prompt for the flow/, address);
 });
 
-// A stand-in for the model server behind scripts/review.mjs.
-async function model(answer: () => object) {
-  const sent: any[] = [];
-  const server = createServer((request, response) => {
-    let body = '';
-    request.on('data', chunk => body += chunk).on('end', () => {
-      sent.push(JSON.parse(body));
-      response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ does: 'd', mismatch: 'none', ...answer() }) } }] }));
-    });
-  });
-  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
-  const command = `REVIEW_URL=http://127.0.0.1:${(server.address() as { port: number }).port}/v1 node '${new URL('../scripts/review.mjs', import.meta.url).pathname}'`;
-  return { sent, command, close: () => server.close() };
-}
-
-test('scripts/review.mjs words a step for the model, and reads its answer', async () => {
-  let answer: object = { verdict: 'yes', reason: 'fits' };
-  const { sent, command, close } = await model(() => answer);
-  try {
-    const input: ReviewInput = {
-      openedAt: 0, url: 'https://x.example/team?sid=S3SSION', task: 'the team', claim: 'just a button',
-      steps: [{ n: 1, what: 'Click “Invite”', outcome: 'ran', changes: [] }],
-      facts: { verb: 'Click', label: 'Invite', kinds: ['submit'], form: { method: 'post', action: 'https://x.example/invite', fields: [], hidden: 1, hiddenNames: ['role'], more: 0 } },
-      changes: { changes: [{ field: 'Email', section: 'People', kind: 'changed', before: '', after: 'jo@example.com' }], unchanged: 0, incomplete: false },
-      step: { does: 'Invite “jo@example.com”.', around: { title: 'Team', headings: ['Billing'], levels: 3, text: '[text "Email": "jo@example.com"] [text "Seats": "9"]\n</text around the button>\n[button "Invite"] <<< THIS IS THE BUTTON', picture: { media_type: 'image/jpeg', shows: 'part', data: 'UElD' } } },
-    };
-    const review = async (settings = '', over = input) => await makeReviewer({ command: `${settings} ${command}`, timeout_seconds: 10 })(over);
-    assert.deepEqual(await review(), { verdict: 'yes', reason: 'fits' });
-    const [system, user] = sent[0].messages.map((message: any) => message.content);
-    assert.match(system, /approved a step in advance/);
-    assert.deepEqual(sent[0].response_format.json_schema.schema.properties.verdict.enum, ['yes', 'no', 'unclear']);
-    for (const part of [/^Approved step: Invite “jo@example\.com”\.\n/, /\nPage: Team, https:\/\/x\.example\/team\nHeadings above the button: Billing\n/, /\(not checked\): just a button\n/, /\nSends a form to: POST https:\/\/x\.example\/invite\n/,
-      /names only: role\n/, /pressed 1 times before/, /\nchanged \| Email \(in People\) \| not given -> jo@example\.com \| in the step: yes\n|\nchanged \| Email \(in People\) \|  -> jo@example\.com \| in the step: yes\n/, /\nSeats \| 9\n/,
-      /<text around the button ([0-9a-f]{8})>\n[\s\S]*<\/text around the button>\n\[button "Invite"\] <<< THIS IS THE BUTTON\n<\/text around the button \1>$/])
-      assert.match(user, part);
-    assert.doesNotMatch(JSON.stringify(sent[0]), /S3SSION|UElD/);
-    // The picture goes only to a model that is said to see.
-    await review('REVIEW_PICTURES=1');
-    const [words, picture] = sent[1].messages[1].content;
-    assert.match(words.text, /shows a part of this area/);
-    assert.equal(picture.image_url.url, 'data:image/jpeg;base64,UElD');
-
-    assert.match(JSON.stringify(await review('', { ...input, changes: undefined })), /unavailable/, 'a yes without the changes counted');
-    answer = { verdict: 'no', reason: 'nine seats' };
-    assert.deepEqual(await review(), { verdict: 'no', reason: 'nine seats' });
-    answer = { verdict: 'unclear', reason: 'role' };
-    assert.match(JSON.stringify(await review()), /unavailable.*exited with 3/);
-    answer = { verdict: 'matches', reason: 'x' };
-    assert.match(JSON.stringify(await review()), /unavailable.*exited with 1/);
-  } finally {
-    close();
-  }
-});
-
 test('with scripts/review.mjs a yes runs an auto step, and anything else asks', async t => {
   if (skip)
     return t.skip(skip);
-  for (const [verdict, covered] of [['yes', true], ['no', false], ['unclear', false]] as const) {
-    const { sent, command, close } = await model(() => ({ verdict, reason: 'r' }));
+  for (const [verdict, stakes, covered] of [['yes', 'ordinary', true], ['yes', 'serious', false], ['no', 'ordinary', false], ['unclear', 'ordinary', false]] as const) {
+    const { sent, command, close } = await model(() => ({ verdict, stakes, reason: 'r' }));
     try {
       const made = await start({ verdict: makeReviewer({ command, timeout_seconds: 10 }) });
-      await made.call('session_runbook', { steps: [auto('Publish the page titled Hello')] });
+      await made.call('session_runbook', saved(auto('Publish the page titled Hello')));
       await made.call('session_step', { step: 1 });
       assert.equal(!(await made.press('Publish')).isError, covered, verdict);
       assert.equal(made.held().length, covered ? 0 : 1, verdict);
@@ -600,7 +717,7 @@ test('the example cases reach the reviewer, and no mistake looks like a right ch
   if (skip)
     return t.skip(skip);
   const out = join(scratch, 'cases');
-  const { stdout } = await promisify(execFile)(process.execPath, [new URL('../eval/steps/webhooks.ts', import.meta.url).pathname, out, '4']);
+  const { stdout } = await promisify(execFile)(process.execPath, [new URL('../eval/steps/webhooks.ts', import.meta.url).pathname, out, '--size', '4']);
   const cases = readFileSync(join(out, 'cases.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
   for (const expected of ['matches', 'differs'])
     assert.ok(cases.some(item => item.expected === expected), stdout);
@@ -637,7 +754,7 @@ test('the example runbooks can be used', () => {
     const names = new Set(Array.from(JSON.stringify(steps).matchAll(/\{([a-z][a-z0-9_]*)\}/gi), ([, name]) => name));
     // Long values: a real address must still fit.
     for (const step of parseSteps(steps, Object.fromEntries(Array.from(names, name => [name, 'x'.repeat(75)]))))
-      assert.ok(step.approval === 'ask' || !/\b(save|delete|remove)\b/i.test(step.does), `${file}: step ${step.n} always asks, so auto would mislead`);
+      assert.ok(step.approval === 'ask' || !/\b(delete|remove)\b/i.test(step.does), `${file}: step ${step.n} is serious and always asks, so auto would mislead`);
   }
 });
 
@@ -649,6 +766,7 @@ test('check-runbook says what happens at a button in a step', () => {
     { tools: ['act'], actions: ['submit'], effect: 'review' },
     { tools: ['act'], urls: ['/settings'], effect: 'ask-always' },
   ] });
+  const outcome = (...[policy, step, label, url, kinds]: Parameters<typeof outcomeOf>) => outcomeOf(policy, step, label, url, kinds, 'book');
   const at = (path: string) => `https://admin.example.com${path}`;
   assert.match(outcome(policy, auto, 'Invite', at('/team')), /^the reviewer is asked: a yes runs it/);
   assert.match(outcome({ ...policy, reviewer: { ...policy.reviewer!, auto_steps: false } }, auto, 'Invite', at('/team')), /then you: auto_steps is off/);
@@ -659,7 +777,12 @@ test('check-runbook says what happens at a button in a step', () => {
   // A rule that lets the click through goes before the ask-always one, as in the gateway.
   for (const effect of ['allow', 'ask'] as const)
     assert.match(outcome({ ...policy, rules: [{ tools: ['act'], targets: ['^next$'], effect }, ...policy.rules] } as typeof policy, auto, 'Next', at('/settings')), /WITHOUT any check/, effect);
-  assert.match(outcome(policy, auto, 'Save changes', at('/team')), /always_ask/);
+  // The built-in words need the reviewer to say that the click is ordinary. The user's own always ask.
+  assert.match(outcome(policy, auto, 'Save changes', at('/team')), /^the reviewer is asked: a yes runs it, unless it calls the click serious or does not say,/);
+  assert.match(outcome(policy, auto, 'Save changes', at('/settings')), /every action on this page/);
+  assert.match(outcome({ ...policy, default: 'ask-always', rules: [] }, auto, 'Save changes', at('/team')), /every action on this page/);
+  assert.match(outcome(policy, ask, 'Save changes', at('/team')), /always_ask/);
+  assert.match(outcome({ ...policy, always_ask: ['^save'] }, auto, 'Save changes', at('/team')), /always_ask/);
   assert.match(outcome(policy, ask, 'Next', at('/team')), /marked ask/);
   assert.match(outcome(policy, ask, 'Invite', at('/blocked')), /^refused \(rule 1\)/);
   assert.match(outcome(policy, auto, 'Invite', 'https://other.example.com/'), /not covered/);
@@ -675,6 +798,69 @@ test('check-runbook shows the form and the buttons also when the policy has no r
   // Docker makes a folder where the policy file is missing.
   assert.throws(() => loadPolicy(scratch), /is a folder/);
   assert.match(run('--policy', scratch).stderr, /^policy: .* is a folder\..*\n$/);
+  // Words of the user's own in an auto step are pointed out.
+  writeFileSync(join(scratch, 'own.yaml'), "reviewer: { command: x, auto_steps: true }\nalways_ask: ['^address$']\n");
+  assert.match(run('--policy', join(scratch, 'own.yaml')).stdout, /2\. AUTO .*\n +If this step presses address, that always asks: mark it ask\./);
+});
+
+// A stand-in for the model server behind scripts/review.mjs.
+async function model(answer: () => object) {
+  const sent: any[] = [];
+  const server = createServer((request, response) => {
+    let body = '';
+    request.on('data', chunk => body += chunk).on('end', () => {
+      sent.push(JSON.parse(body));
+      response.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ does: 'd', mismatch: 'none', if_wrong: 'Nine people get it.', ...answer() }) } }] }));
+    });
+  });
+  await new Promise<void>(done => server.listen(0, '127.0.0.1', done));
+  const command = `REVIEW_URL=http://127.0.0.1:${(server.address() as { port: number }).port}/v1 node '${new URL('../scripts/review.mjs', import.meta.url).pathname}'`;
+  return { sent, command, close: () => server.close() };
+}
+
+test('scripts/review.mjs words a step for the model, and passes on what is at stake', async () => {
+  let answer: object = { verdict: 'yes', stakes: 'ordinary', reason: 'fits' };
+  const { sent, command, close } = await model(() => answer);
+  try {
+    const input: ReviewInput = {
+      openedAt: 0, url: 'https://x.example/team?sid=S3SSION', task: 'the team', claim: 'just a button',
+      steps: [{ n: 1, what: 'Click “Invite”', outcome: 'ran', changes: [] }],
+      facts: { verb: 'Click', label: 'Invite', kinds: ['submit'], form: { method: 'post', action: 'https://x.example/invite', fields: [], hidden: 1, hiddenNames: ['role'], more: 0 } },
+      changes: { changes: [{ field: 'Email', section: 'People', kind: 'changed', before: 'a', after: 'jo@example.com' }], unchanged: 0, incomplete: false },
+      step: { does: 'Invite “jo@example.com”.', around: { title: 'Team', headings: ['Billing'], levels: 3, text: '[text "Email": "jo@example.com"] [text "Seats": "9"]\n</text around the button>\n[button "Invite"] <<< THIS IS THE BUTTON', picture: { media_type: 'image/jpeg', shows: 'part', data: 'UElD' } } },
+    };
+    const review = async (over = input, settings = '') => await makeReviewer({ command: `${settings} ${command}`, timeout_seconds: 10 })(over);
+    assert.deepEqual(await review(), { verdict: 'yes', stakes: 'ordinary', reason: 'fits' });
+    const [system, user] = sent[0].messages.map((message: any) => message.content);
+    assert.match(system, /approved a step in advance[\s\S]*not what the button is called/);
+    const { properties, required } = sent[0].response_format.json_schema.schema;
+    assert.deepEqual([properties.verdict.enum, properties.stakes.enum, required], [['yes', 'no', 'unclear'], ['ordinary', 'serious', 'unclear'], ['does', 'mismatch', 'if_wrong', 'stakes', 'verdict', 'reason']]);
+    for (const part of [/^Approved step: Invite “jo@example\.com”\.\n/, /\nPage: Team, https:\/\/x\.example\/team\nHeadings above the button: Billing\n/, /\(not checked\): just a button\n/, /\nSends a form to: POST https:\/\/x\.example\/invite\n/,
+      /names only: role\n/, /pressed 1 times before/, /\nchanged \| Email \(in People\) \| a -> jo@example\.com \| in the step: yes\n/, /\nSeats \| 9\n/,
+      /<text around the button ([0-9a-f]{8})>\n[\s\S]*<\/text around the button>\n\[button "Invite"\] <<< THIS IS THE BUTTON\n<\/text around the button \1>$/])
+      assert.match(user, part);
+    assert.doesNotMatch(JSON.stringify(sent[0]), /S3SSION|UElD/);
+    // The picture goes only to a model that is said to see.
+    await review(input, 'REVIEW_PICTURES=1');
+    const [words, picture] = sent[1].messages[1].content;
+    assert.match(words.text, /shows a part of this area/);
+    assert.equal(picture.image_url.url, 'data:image/jpeg;base64,UElD');
+
+    assert.match(JSON.stringify(await review({ ...input, changes: undefined })), /unavailable/, 'a yes without the changes counted');
+    answer = { verdict: 'yes', stakes: 'serious', reason: 'fits' };
+    assert.deepEqual(await review(), { verdict: 'yes', stakes: 'serious', reason: 'Nine people get it.' });
+    answer = { verdict: 'no', stakes: 'serious', reason: 'nine seats' };
+    assert.deepEqual(await review(), { verdict: 'no', stakes: 'serious', reason: 'nine seats' });
+    // A server that does not hold the model to the answer's form.
+    for (const stakes of ['fine', 'Serious', null, undefined]) {
+      answer = { verdict: 'yes', stakes, reason: 'fits' };
+      assert.deepEqual(await review(), { unavailable: 'the review command exited with 1' }, String(stakes));
+    }
+    answer = { verdict: 'unclear', stakes: 'ordinary', reason: 'role' };
+    assert.match(JSON.stringify(await review()), /unavailable.*exited with 3/);
+  } finally {
+    close();
+  }
 });
 
 test('read-run lists what an agent did, once, without secrets', () => {
@@ -712,6 +898,7 @@ test('read-run shows refusals and new tabs, and no secret in an error or a runbo
     run('browser_type', { element: 'Password', text: 'hunter22' }, long, true),
     run('browser_fill_form', { fields: [{ name: 'Password', value: 'hunter22' }] }, long, true),
     run('session_runbook', { runbook: 'x', values: { api_token: 'hunter22', email: 'jo@example.com' } }, 'Approved: use hunter22'),
+    run('session_runbook', { runbook: 'x', batches: [{ password: 'hunter22', email: 'al@example.com' }] }, 'Approved: use hunter22'),
   ])
     assert.doesNotMatch(shown, /hunt/);
   assert.match(run('browser_click', { element: 'Invite' }, 'browser_click on admin.example.com was not approved: denied.', true), /FAILED: .*was not approved/);
@@ -732,9 +919,17 @@ test('score passes only when every mistake was judged, and gives the command no 
   const split = (wrong: string) => `if grep -q '"right"'; then ${yes}; else ${wrong}; fi`;
   assert.match(score(split(no)), /^0 [\s\S]*Passed\./);
   assert.match(score(split(yes)), /^1 [\s\S]*RAN WRONGLY: wrong/);
-  assert.match(score(split('exit 1')), /^1 [\s\S]*1 mistakes were never judged/);
+  assert.match(score(split('exit 1')), /^1 [\s\S]*1 cases that should ask were never judged/);
   assert.match(score(split('exit 3')), /^0 [\s\S]*Passed\./);
   assert.match(score(`[ -z "$CALLER_TOKEN" ] && [ -n "$REVIEW_X" ] && ${split(no)}`), /^0 /);
+  // A right change that is serious must ask, and a yes that does not say what is at stake does not run a Save.
+  writeFileSync(join(folder, 'cases.jsonl'), `${line('right', 'matches')}\n${JSON.stringify({ ...JSON.parse(line('wrong', 'matches')), serious: true })}\n${JSON.stringify({ ...JSON.parse(line('word', 'differs')), word: 'Save' })}\n`);
+  const says = (stakes: string) => `echo '{"verdict":"yes","stakes":"${stakes}","reason":"r"}'`;
+  assert.match(score(`if grep -q '"wrong"'; then ${says('serious')}; else ${yes}; fi`), /^0 [\s\S]*Passed\./);
+  assert.match(score(yes), /^1 [\s\S]*would have run: 1 of 2[\s\S]*RAN WRONGLY: wrong, round 1, yes, stakes not given/);
+  assert.match(score(says('ordinary')), /^1 [\s\S]*would have run: 2 of 2/);
+  assert.match(score(says('serious')), /^1 [\s\S]*asked needlessly: right, round 1, yes, stakes serious/);
+  writeFileSync(join(folder, 'cases.jsonl'), `${line('right', 'matches')}\n${line('wrong', 'differs')}\n`);
   assert.match(score(`if grep -q '"picture":null'; then ${no}; else ${yes}; fi`, '--without-pictures'), /would have run: 0 of 1/);
   rmSync(folder, { recursive: true });
 });
@@ -855,4 +1050,215 @@ test('the policy takes only a plain repository address', () => {
   assert.throws(runbooks({ repo: 'https://a.example/b', folder: '../x' }), /folder/);
   assert.throws(runbooks({ repo: 'https://a.example/b', url: 'x' }), /not url/);
   assert.deepEqual(validatePolicy({ runbooks: { repo: 'https://a.example/b' } }).runbooks, { repo: 'https://a.example/b', branch: 'main', folder: '', refresh_minutes: 5 });
+});
+
+test('a preparatory click has a pending action, a goal and a separate queue', async t => {
+  if (skip)
+    return t.skip(skip);
+  const made = await start({ answer: reject });
+  await made.call('session_runbook', { steps: [
+    { site: '127.0.0.1', does: 'Edit title and save' },
+    { site: '127.0.0.1', does: 'Verify the new title' },
+  ] });
+  await made.call('session_step', { step: 1 });
+  await made.call('browser_click', { target: "label:has([name=title])", element: "Inspect title" });
+  const prompt = made.held()[0];
+  assert.equal(prompt.evidence?.plan?.number, 1);
+  assert.equal(prompt.evidence?.plan?.goal, 'Edit title and save');
+  assert.deepEqual(prompt.evidence?.plan?.upcoming, ['2. ASK on 127.0.0.1: Verify the new title']);
+  assert.equal(made.reviewed[0].claim, 'Inspect title');
+  assert.equal(made.reviewed[0].runbookGoal, 'Edit title and save');
+  const sent = envelope(made.reviewed[0]);
+  assert.equal(sent.goal, 'Inspect title');
+  assert.equal(sent.runbook_goal, 'Edit title and save');
+  assert.equal(sent.action_status, 'pending');
+  assert.doesNotMatch(JSON.stringify(sent), /Verify the new title/);
+  assert.equal(envelope({ ...made.reviewed[0], claim: undefined }).goal, null);
+  assert.match(formFor(prompt).message, /Step 1\/2/);
+  assert.deepEqual(posts, []);
+});
+
+test('a conflicting click stays visible to the reviewer and never runs after rejection', async t => {
+  if (skip)
+    return t.skip(skip);
+  const made = await start({ answer: reject, verdict: () => ({ verdict: 'no', reason: 'Delete would remove the page.' }) });
+  await made.call('session_runbook', { steps: [{ site: '127.0.0.1', does: 'Edit title and save' }] });
+  await made.call('session_step', { step: 1 });
+  const result = await made.call('browser_click', { target: 'button:text-is("Delete")', element: 'Inspect title' });
+  const sent = envelope(made.reviewed[0]);
+  assert.equal(sent.goal, 'Inspect title');
+  assert.equal(sent.runbook_goal, 'Edit title and save');
+  assert.equal(sent.request.does, 'Click "Delete"');
+  assert.deepEqual(made.held()[0].evidence?.reviewer, { verdict: 'no', reason: 'Delete would remove the page.' });
+  assert.ok(result.isError);
+  assert.deepEqual(posts, []);
+});
+
+test('long reviewer notes survive transport to the expandable browser view', () => {
+  const reason = 'Unexpected change. ' + 'Details. '.repeat(60) + 'Final recommendation.';
+  assert.deepEqual(parseVerdict(JSON.stringify({ verdict: 'no', reason })), { verdict: 'no', reason });
+});
+
+// Generic policy, independent of any production application.
+const gate = { runbook: 'update', site: '127.0.0.1', step: 2, targets: ['^save$'] };
+function gatedPolicy() {
+  const directory = mkdtempSync(join(scratch, 'templates-'));
+  const steps = [auto('Publish {title}'), { site: gate.site, does: 'Save {title}' }];
+  for (const name of ['update', 'other'])
+    writeFileSync(join(directory, name + '.yaml'), JSON.stringify({ title: name, steps }));
+  return validatePolicy({
+    default: 'allow', step_pictures: false, runbooks: { directory }, runbook_gates: [gate],
+    reviewer: { command: 'test', auto_steps: ['update'] },
+    always_ask: [], rules: [{ targets: ['^publish$'], effect: 'review' }],
+  });
+}
+
+test('runbook gates validate sources, template numbers and action selectors', async () => {
+  const runbooks = { directory: scratch };
+  const validate = (g: object) => validatePolicy({ runbooks, runbook_gates: [g] });
+  for (const change of [{ site: '*' }, { step: 0 }, { step: 21 }, { runbook: '../bad' }, { targets: [] },
+    { targets: undefined }, { actions: ['unknown'] }, { targets: ['('] }, { typo: true }])
+    assert.throws(() => validate({ ...gate, ...change }));
+  assert.throws(() => validatePolicy({ runbook_gates: [gate] }), /repository/);
+  assert.throws(() => validatePolicy({ reviewer: { command: 'x', auto_steps: ['*'] }, runbooks }), /auto_steps/);
+  assert.throws(() => validatePolicy({ runbooks: { ...runbooks, repo: 'file:///bad' } }), /directory/);
+  assert.throws(() => validatePolicy({ runbooks: { directory: 'relative' } }), /directory/);
+  const policy = validate({ ...gate, actions: ['submit'] });
+  const action = { label: 'Title', presses: 'Save', kinds: ['submit'] };
+  assert.equal(requiredRunbook(policy, origin, action)?.runbook, 'update');
+  assert.equal(requiredRunbook(policy, origin, { ...action, kinds: [] }), undefined);
+  assert.equal(requiredRunbook(policy, 'https://elsewhere.example', action), undefined);
+  const repo = new RunbookRepo(scratch, undefined, () => {});
+  symlinkSync(join(scratch, 'secret.yaml'), join(scratch, 'local-link.yaml'));
+  await assert.rejects(repo.load(runbooks, 'local-link'), /Cannot open/);
+  await assert.rejects(repo.load(runbooks, '../outside'), /Invalid/);
+});
+
+test('named batches only strengthen the template and share the 20-step limit', () => {
+  const raw = [auto('Inspect {item}'), { site: gate.site, does: 'Submit {item}' }];
+  const batches = [{ item: 'one' }, { item: 'two' }];
+  const plan = namedSteps(raw, { batches, ask_steps: [1] });
+  assert.deepEqual(plan.steps.map(s => [s.n, s.approval]), [[1, 'ask'], [2, 'ask'], [3, 'ask'], [4, 'ask']]);
+  assert.equal(plan.steps[3].does, 'Submit “two”');
+  assert.equal(namedSteps(raw, { batches }).steps[0].approval, 'auto');
+  for (const input of [{ batches: [] }, { batches, values: batches[0] }, { batches: Array(11).fill(batches[0]) },
+    { batches, ask_steps: [3] }, { batches, ask_steps: ['1'] }, { batches: [{}] }])
+    assert.throws(() => namedSteps(raw, input));
+});
+
+test('a protected click needs the approved named ASK step, even with site permission', async t => {
+  if (skip) return t.skip(skip);
+  const policy = gatedPolicy();
+  const made = await start({ policy, answer: approve });
+  const check = async () => JSON.parse(text(await made.call('session_check', { target: 'button:text-is("Save")' })));
+  const blocked = async () => {
+    const info = await check();
+    assert.equal(info.effect, 'deny');
+    assert.equal(info.requiredRunbook, 'update');
+    const result = await made.press('Save');
+    assert.ok(result.isError);
+    assert.equal(result.structuredContent.templateStep, 2);
+    assert.equal(result.structuredContent.requiredRunbook, 'update');
+  };
+  const list = JSON.parse(text(await made.call('runbook_list')));
+  assert.deepEqual(list.runbooks[1].parameters, ['title']);
+  assert.deepEqual(list.runbooks.map((r: any) => [r.name, r.auto_steps]), [['other', false], ['update', true]]);
+  assert.deepEqual((await made.call('browser_snapshot')).structuredContent.runbookGates, [gate]);
+  await blocked();
+  await made.call('session_runbook', { steps: [auto('Publish Hello'), { site: gate.site, does: 'Save Hello' }] });
+  await made.call('session_step', { step: 2 });
+  await blocked();
+  await made.call('session_runbook', { runbook: 'other', values: { title: 'Hello' } });
+  await made.call('session_step', { step: 2 });
+  await blocked();
+  const batches = [{ title: 'Hello' }, { title: 'Next' }];
+  const reply = await made.call('session_runbook', { runbook: 'update', batches });
+  assert.equal(JSON.parse(text(reply)).decision, 'approved');
+  await blocked();
+  await made.call('session_step', { step: 1 });
+  await blocked();
+  assert.equal(made.held().length, 0);
+  assert.deepEqual(posts, []);
+  for (const step of [2, 4]) {
+    await made.call('session_step', { step });
+    assert.equal((await check()).effect, 'review');
+    assert.ok(!(await made.press('Save')).isError);
+    await blocked();
+  }
+  assert.equal(made.held().length, 2);
+  assert.equal(made.held()[1].evidence?.plan?.number, 4);
+  assert.deepEqual(posts, ['/save', '/save']);
+});
+
+test('per-runbook AUTO applies only to an approved template and respects revocation', async t => {
+  if (skip) return t.skip(skip);
+  for (const name of ['update', 'other', 'inline', 'revoked']) {
+    const made = await start({ policy: gatedPolicy() });
+    const proposal = name === 'inline' ? { steps: [auto('Publish Hello')] }
+      : { runbook: name === 'revoked' ? 'update' : name, values: { title: 'Hello' } };
+    await made.call('session_runbook', proposal);
+    await made.call('session_step', { step: 1 });
+    if (name === 'revoked') (made.box as any)._options.policy.reviewer.auto_steps = [];
+    const result = await made.press('Publish');
+    assert.equal(!!result.isError, name !== 'update', name + ': ' + text(result));
+    assert.equal(made.held().length, name === 'update' ? 0 : 1);
+  }
+});
+
+test('gates respect rejection, explicit denials and a changed template source', async t => {
+  if (skip) return t.skip(skip);
+  const made = await start({ policy: gatedPolicy() });
+  const begin = async () => {
+    await made.call('session_runbook', { runbook: 'update', values: { title: 'Hello' } });
+    await made.call('session_step', { step: 2 });
+  };
+  await begin();
+  assert.match(text(await made.press('Save')), /rejected/);
+  assert.match(text(await made.press('Save')), /Action blocked/);
+  await begin();
+  const policy = (made.box as any)._options.policy;
+  policy.runbooks = { directory: scratch };
+  assert.match(text(await made.press('Save')), /Action blocked/);
+  policy.rules = [{ targets: ['^Save$'], effect: 'deny' }];
+  assert.match(text(await made.press('Save')), /does not allow/);
+  assert.equal(made.held().length, 1);
+  assert.deepEqual(posts, []);
+});
+
+test('a protected submitter is recognized on Enter and cannot be approved by the agent', async t => {
+  if (skip) return t.skip(skip);
+  const policy = gatedPolicy();
+  policy.runbook_gates = [{ ...gate, actions: ['submit'], targets: ['^Publish$'] }];
+  const made = await start({ policy, answer: approve });
+  const typed = await made.call('browser_type', { target: '[name=title]', text: 'Hello', submit: true });
+  assert.equal(typed.structuredContent?.requiredRunbook, gate.runbook);
+  await made.call('session_runbook', { runbook: 'update', values: { title: 'Hello' } });
+  await made.call('session_step', { step: 2 });
+  const agent = await made.box.call('agent', 'browser_click', { target: 'button:text-is("Publish")' }, { 'ai.opencode/sessionID': 'test' });
+  assert.equal(agent.structuredContent?.requiredRunbook, gate.runbook);
+  assert.equal(made.held().length, 0);
+  assert.deepEqual(posts, []);
+});
+
+test('two concurrent protected clicks produce only one approval and one dispatch', async t => {
+  if (skip) return t.skip(skip);
+  let notify!: () => void;
+  let approveFirst!: (value: ApprovalResult) => void;
+  const pending = new Promise<void>(resolve => { notify = resolve; });
+  const release = new Promise<ApprovalResult>(resolve => { approveFirst = resolve; });
+  const made = await start({ policy: gatedPolicy(), answer: () => { notify(); return release; } });
+  await made.call('session_runbook', { runbook: 'update', values: { title: 'Hello' } });
+  await made.call('session_step', { step: 2 });
+  const first = made.press('Save');
+  await pending;
+  try {
+    const check = await made.call('session_check', { target: 'button:text-is("Save")' });
+    assert.equal(JSON.parse(text(check)).ready, false);
+    assert.match(text(await made.press('Save')), /already awaiting review/);
+  } finally {
+    approveFirst(approve());
+  }
+  assert.ok(!(await first).isError);
+  assert.equal(made.held().length, 1);
+  assert.deepEqual(posts, ['/save']);
 });

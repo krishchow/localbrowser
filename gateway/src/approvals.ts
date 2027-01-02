@@ -1,6 +1,6 @@
 // Asks the person. The prompt is shown by the extension, on the machine that owns the browser,
 // and for a caller that can show forms in that caller's own client (see clientPrompt.ts): there alone
-// for access to a site, in both for an action on a page.
+// for access to a site, and first for clients that cannot withdraw a displayed form.
 // The agent is never a place to answer.
 
 import { randomUUID } from 'node:crypto';
@@ -42,7 +42,7 @@ export type ApprovalRequest = {
   timeoutSeconds?: number;
 };
 
-// A prompt that is open in the user's browser now.
+// A prompt that is waiting in the client or the browser.
 export type Waiting = { session: string, session_name: string, kind: 'approval' | 'review', role: string, tool: string, site: string, reasons: string[], waiting_seconds: number };
 
 // byUser: a person answered. Without it a denial means nobody could be asked or nobody answered.
@@ -103,19 +103,29 @@ export class Approvals {
     try {
       // Letting a client use a site: there is nothing to look at in the browser yet, so one prompt is
       // enough, in the client. Chrome asks only if the client could not get an answer.
-      if (client && siteAccess(request)) {
-        const started = Date.now();
+      // Codex keeps a form open after Chrome answers. Give it one active
+      // decision at a time, with a handoff to Chrome on the same deadline.
+      if (client && (siteAccess(request) || client.onePrompt)) {
+        const deadline = Date.now() + timeoutSeconds * 1000;
         const result = await this._viaClient(request, client, abort.signal, timeoutSeconds);
-        const left = Math.ceil(timeoutSeconds - (Date.now() - started) / 1000);
-        if (result.byUser || result.timedOut || left <= 0 || !this._bridge.connected)
-          return result;
-        return await this._viaExtension(approvalId, wire, left);
+        const remainingMs = deadline - Date.now();
+        if (result.byUser || result.timedOut || remainingMs <= 0 || !this._bridge.connected) {
+          // The extension normally restores the previous window state on dismissal.
+          if (wire.hideAfter && wire.showSession && this._bridge.connected)
+            await this._bridge.setVisible(wire.showSession, false).catch(() => {});
+          return remainingMs <= 0 && !result.timedOut
+            ? { answer: 'deny', reason: 'the approval prompt expired', timedOut: true } : result;
+        }
+        const browser = await this._viaExtension(approvalId, wire, remainingMs);
+        if (result.note && browser.byUser)
+          browser.note = [result.note, browser.note].filter(Boolean).join('\n');
+        return browser;
       }
       // The same question on every surface the user may be at. The first answer from a person
       // counts; a surface that gives none (dismissed, timed out, failed) leaves the others open.
       const surfaces: Promise<ApprovalResult>[] = [];
       if (this._bridge.connected)
-        surfaces.push(this._viaExtension(approvalId, wire, timeoutSeconds));
+        surfaces.push(this._viaExtension(approvalId, wire, timeoutSeconds * 1000));
       if (client)
         surfaces.push(this._viaClient(request, client, abort.signal, timeoutSeconds));
       return await firstAnswer(surfaces);
@@ -128,9 +138,10 @@ export class Approvals {
     }
   }
 
-  private async _viaExtension(approvalId: string, request: Omit<ApprovalRequest, 'client'>, timeoutSeconds: number): Promise<ApprovalResult> {
+  private async _viaExtension(approvalId: string, request: Omit<ApprovalRequest, 'client'>, timeoutMs: number): Promise<ApprovalResult> {
+    const timeoutSeconds = Math.ceil(timeoutMs / 1000);
     try {
-      const result = await this._bridge.request('approval.request', { approvalId, ...request, timeoutSeconds }, timeoutSeconds * 1000);
+      const result = await this._bridge.request('approval.request', { approvalId, ...request, timeoutSeconds }, timeoutMs);
       const note = typeof result?.note === 'string' && result.note ? result.note : undefined;
       if (result?.decision === 'once' || (result?.decision === 'session' && request.allowSession))
         return { answer: result.decision, note, byUser: true };
@@ -144,7 +155,13 @@ export class Approvals {
 
   private async _viaClient(request: ApprovalRequest, client: ClientPrompt, signal: AbortSignal, timeoutSeconds: number): Promise<ApprovalResult> {
     try {
-      const answer = answerFrom(request, await client(formFor(request), { signal, timeoutMs: timeoutSeconds * 1000 }));
+      const reply = await client(formFor(request), { signal, timeoutMs: timeoutSeconds * 1000 });
+      // A handoff is not a decision. Keep its optional note for the final answer.
+      if (client.onePrompt && request.kind === 'review' && reply.action === 'accept' && reply.content?.decision === 'review in Chrome') {
+        const note = typeof reply.content.note === 'string' ? reply.content.note.trim().slice(0, 2000) : undefined;
+        return { answer: 'deny', reason: 'requested review in Chrome', note };
+      }
+      const answer = answerFrom(request, reply);
       return answer ?? { answer: 'deny', reason: 'the form in the client was closed without an answer' };
     } catch (error: any) {
       if (/timed out|timeout/i.test(String(error?.message)))

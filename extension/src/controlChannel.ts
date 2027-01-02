@@ -143,7 +143,14 @@ export class ControlChannel {
         const brokerId = this._sessionIds.get(params.sessionId);
         if (brokerId === undefined)
           throw new Error('This session is not open in the browser');
-        return { wasMinimized: await this._broker.setSessionVisible(brokerId, method === 'session.show') };
+        const wasMinimized = await this._broker.setSessionVisible(brokerId, method === 'session.show');
+        if (method === 'session.show')
+          await this._approvals.focusFor(params.sessionId);
+        return { wasMinimized };
+      }
+      case 'session.reconnecting': {
+        const brokerId = this._sessionIds.get(params.sessionId);
+        return { reconnecting: brokerId !== undefined && this._broker.reconnecting(brokerId) };
       }
       case 'sessions.list':
         return { sessions: this._broker.status() };
@@ -155,10 +162,12 @@ export class ControlChannel {
           throw new Error('Invalid approval request');
         // For a review, and for an action on a sensitive page, the user must see the page itself.
         const brokerId = typeof params.showSession === 'string' ? this._sessionIds.get(params.showSession) : undefined;
-        const wasMinimized = brokerId !== undefined && await this._broker.setSessionVisible(brokerId, true).catch(() => false);
+        // A boolean hideAfter means the gateway already raised the page for capture.
+        const wasMinimized = brokerId !== undefined && typeof params.hideAfter !== 'boolean' && await this._broker.setSessionVisible(brokerId, true).catch(() => false);
         try {
           return await this._approvals.request({
             approvalId: params.approvalId,
+            showSession: params.showSession,
             sessionName: String(params.sessionName ?? ''),
             role: String(params.role ?? ''),
             tool: String(params.tool ?? ''),
@@ -267,7 +276,7 @@ function analysisOf(raw: any): Evidence['analysis'] {
     return undefined;
   const model = text(raw.model, 100);
   return ['matches', 'differs', 'unclear'].includes(raw.verdict)
-    ? { model, verdict: raw.verdict, notes: list(raw.notes).slice(0, 5).map(note => text(note, 300)) }
+    ? { model, verdict: raw.verdict, notes: list(raw.notes).slice(0, 5).map(note => text(note, 65536)) }
     : { model, unavailable: text(raw.unavailable, 300) || 'no usable answer' };
 }
 
@@ -299,7 +308,13 @@ function evidenceOf(raw: any): Evidence | undefined {
   const boxes = near ? list(raw.closeUp.boxes).slice(0, 20).map(boxOf).filter(box => box !== undefined) : [];
   return {
     facts,
-    reasons: (Array.isArray(raw.reasons) ? raw.reasons : []).slice(0, 10).map((reason: unknown) => text(reason, 300)),
+    formWarning: raw.formWarning === true,
+    stakes: raw.reviewer?.stakes === 'serious' ? 'serious' : raw.reviewer?.stakes === 'unclear' || raw.stakesMissing === true ? 'unclear' : undefined,
+    plan: raw.plan && Number.isInteger(raw.plan.number) && Number.isInteger(raw.plan.total) ? {
+      number: raw.plan.number, total: raw.plan.total, goal: text(raw.plan.goal, 500),
+      upcoming: list(raw.plan.upcoming).slice(0, 19).filter(line => typeof line === 'string'),
+    } : undefined,
+    reasons: (Array.isArray(raw.reasons) ? raw.reasons : []).slice(0, 10).map((reason: unknown) => text(reason, 65536 + 4096)),
     claim: raw.claim === undefined ? undefined : text(raw.claim, 1100),
     screenshot,
     closeUp: near && boxes.length ? { ...near, boxes, of: Number(raw.closeUp.of) || boxes.length } : undefined,

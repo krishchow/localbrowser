@@ -2,16 +2,19 @@
 // marked auto or ask; ask is what it is without a mark. In an ask step every click asks.
 //
 // When an action would be held for the user's sign-off and the client has started an auto step for
-// that site, the reviewer compares what the gateway recorded with the text the user approved. A yes
-// runs the action without a prompt. Anything else, and every ask step, is asked as usual. Either
+// that site, the reviewer compares what the gateway recorded with the text the user approved, and says what
+// is at stake. A yes runs the action without a prompt, unless the click is serious. Anything else, and every ask step, is asked as usual. Either
 // way the step is used: a client cannot try again until the reviewer says yes.
 // An approved runbook lives in memory and ends with its browser session.
 
 import { siteOf } from './policy.ts';
 import { MAX_CHANGES, almostNamed } from './reviewer.ts';
+import { describeDoubts } from './hidden.ts';
 
 import type { ActionFacts, Evidence } from './action.ts';
 import type { Around } from './around.ts';
+import type { Doubt } from './hidden.ts';
+import type { Stakes } from './reviewer.ts';
 
 export type RunbookStep = { n: number, site: string, does: string, approval: 'auto' | 'ask' };
 
@@ -71,6 +74,28 @@ export const stepLine = ({ n, site, does, approval }: RunbookStep) => `${n}. ${a
 // 76 characters at most: the form in a terminal cuts a longer line.
 export const marksMean = (autoSteps: boolean) => `AUTO: clicks run, risky ones ${autoSteps ? 'if the reviewer agrees' : 'ask you'}. ASK: every click asks.`;
 
+// Expand only server-loaded steps. A caller can make a template stricter but
+// cannot change its wording, step order or site. Numbers refer to one copy.
+export function namedSteps(raw: unknown, args: Record<string, unknown>) {
+  const batches = args.batches === undefined ? [args.values] : args.batches;
+  if (args.batches !== undefined && args.values !== undefined || !Array.isArray(batches)
+    || !batches.length || batches.length > MAX_STEPS)
+    throw new Error('Give values or a nonempty list of batches, never both.');
+  const ask = args.ask_steps === undefined ? [] : args.ask_steps;
+  if (!Array.isArray(raw) || !Array.isArray(ask) || ask.some(n => !Number.isInteger(n) || n < 1 || n > raw.length))
+    throw new Error('ask_steps must name step numbers in the template.');
+  if (raw.length * batches.length > MAX_STEPS)
+    throw new Error('A runbook needs 1 to 20 steps across all batches.');
+  const steps = batches.flatMap(values => parseSteps(raw, values));
+  steps.forEach((step, i) => {
+    if (ask.includes(step.n)) step.approval = 'ask';
+    step.n = i + 1;
+  });
+  return { steps, width: raw.length };
+}
+
+export type RunbookIdentity = { name: string, repository: string, width: number };
+
 export class Runbook {
   readonly steps: RunbookStep[];
   // As the prompt said when the user approved: switching it on later does not change what they agreed to.
@@ -79,7 +104,10 @@ export class Runbook {
   private _closed = 0;
   private _current: RunbookStep | undefined;
 
-  constructor(steps: RunbookStep[], autoSteps = false) {
+  readonly identity?: RunbookIdentity;
+
+  constructor(steps: RunbookStep[], autoSteps = false, identity?: RunbookIdentity) {
+    this.identity = identity;
     this.steps = steps;
     this.autoSteps = autoSteps;
   }
@@ -106,7 +134,7 @@ export class Runbook {
     return step ? step.approval === 'ask' : this.steps.some(({ n, site, approval }) => approval === 'ask' && n > this._closed && site === siteOf(url));
   }
 
-  // For an auto step. An ask step stays until the next one starts, so that each click in it asks.
+  // Consume an auto step or one protected decision. Other ASK steps stay active.
   // False when another action used the step first.
   use(step: RunbookStep): boolean {
     if (this._current !== step)
@@ -121,9 +149,23 @@ export class Runbook {
 export type Why = { code: string, text: string };
 const why = (code: string, text: string): Why => ({ code, text });
 
+export const hiddenWhy = (doubts: Doubt[] = [{ code: 'hidden_unread' }]) => why(doubts[0].code, describeDoubts(doubts));
+
+const said = (reason: string) => reason.replace(/\.$/, '');
+
+// Why a yes still asks: for what the click puts at stake, whatever the button is called. `word` is the label when it
+// is one of the built-in words, which ask only when the reviewer did not say. Also used by eval/steps/score.ts.
+export function stakesWhy({ stakes, reason }: { stakes?: Stakes, reason: string }, word?: string): Why | undefined {
+  if (stakes === 'serious')
+    return why('serious', `the reviewer calls this click serious: ${said(reason)}`);
+  if (stakes === 'unclear')
+    return why('stakes_unclear', `the reviewer cannot tell how serious this click is: ${said(reason)}`);
+  return word && stakes !== 'ordinary' ? why('word_list', `the reviewer did not say how serious this click is, and then a button called “${word}” asks`) : undefined;
+}
+
 // Why an action must still be asked about; undefined when the step covers it. A yes counts only
 // when the reviewer was given everything there is to see, and when the user has switched auto on.
-export function whyAsk({ site, does }: Pick<RunbookStep, 'site' | 'does'>, { trail, reviewer }: Pick<Evidence, 'trail' | 'reviewer'>, { facts, rule, around, autoSteps }: { facts?: ActionFacts, rule?: number | string, around?: Around, autoSteps: boolean }): Why | undefined {
+export function whyAsk({ site, does }: Pick<RunbookStep, 'site' | 'does'>, { trail, reviewer }: Pick<Evidence, 'trail' | 'reviewer'>, { facts, rule, around, doubts, autoSteps }: { facts?: ActionFacts, rule?: number | string, around?: Around, doubts?: Doubt[], autoSteps: boolean }): Why | undefined {
   if (rule === 'always_ask')
     return why('always_ask', `your policy always asks about “${facts?.presses ?? facts?.label}”`);
   if (rule === 'ask_always_page')
@@ -154,12 +196,18 @@ export function whyAsk({ site, does }: Pick<RunbookStep, 'site' | 'does'>, { tra
   const wider = almostNamed(around.text, does);
   if (wider)
     return why('longer_name', `the page says “${wider.value}” in ${wider.field}, which is more than the step says`);
+  // The reviewer gets the names of hidden fields only, so its yes says nothing about these.
+  if (!doubts || doubts.length)
+    return hiddenWhy(doubts);
   if (!reviewer)
     return why('no_reviewer', 'no reviewer is set');
   if ('unavailable' in reviewer)
     return why('no_verdict', `the reviewer gave no verdict (${reviewer.unavailable})`);
   if (reviewer.verdict !== 'yes')
-    return why('reviewer_no', `the reviewer said no: ${reviewer.reason}`);
+    return why('reviewer_no', `the reviewer said no: ${said(reviewer.reason)}`);
+  const stakes = stakesWhy(reviewer, rule === 'word_list' ? facts.presses ?? facts.label : undefined);
+  if (stakes)
+    return stakes;
   // Last, so that a trial shows what would have run.
-  return autoSteps ? undefined : why('auto_off', 'the reviewer said yes, but auto steps are off, or were when you approved the runbook');
+  return autoSteps ? undefined : why('auto_off', 'the reviewer said yes, but auto steps are off for these steps, or were when you approved them');
 }

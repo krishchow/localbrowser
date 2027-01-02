@@ -32,6 +32,8 @@ export type SessionInfo = {
   session: string;
   name: string;
   tabs: { url: string, title: string, current: boolean }[];
+  // A tab is open, but Chrome has disconnected it for now.
+  reconnecting?: true;
   idle_seconds: number;
   owned_by_task: boolean;
 };
@@ -163,9 +165,14 @@ export class SessionRegistry {
         title: await page.title().catch(() => ''),
         current: page === session.currentPage,
       }))),
+      ...await this.reconnecting(session) ? { reconnecting: true as const } : {},
       idle_seconds: Math.round((Date.now() - session.lastUsedAt) / 1000),
       owned_by_task: !!session.agentSessionId,
     })));
+  }
+
+  async reconnecting(session: Session): Promise<boolean> {
+    return await this._bridge.reconnecting(session.bridgeId);
   }
 
   async close(id: string, options: { closeTabs: boolean }): Promise<void> {
