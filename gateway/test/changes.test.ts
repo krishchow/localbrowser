@@ -16,7 +16,7 @@ import { chromium } from 'playwright';
 import { makeAnalyst, parseAnswer } from '../src/analysis.ts';
 import { inspectAction } from '../src/action.ts';
 import { Approvals } from '../src/approvals.ts';
-import { diffFields } from '../src/changes.ts';
+import { addedFieldContext, diffFields } from '../src/changes.ts';
 import { formFor } from '../src/clientPrompt.ts';
 import { loadConfig } from '../src/config.ts';
 import { LivePolicy } from '../src/livePolicy.ts';
@@ -188,7 +188,7 @@ test('an edit the client does not mention is in the report', async t => {
 
   // The same facts reach a client that shows forms.
   const form = formFor(made.asked[0]).message;
-  assert.equal(form.split('\n').slice(1).join('\n'), '1 added, 2 changed, 0 removed, 3 unchanged.\nChanged Client secret: not shown (12 characters) → not shown (12 characters)\nand 2 more. See them in Chrome before you answer.');
+  assert.equal(form.split('\n').slice(1).join('\n'), '1 first seen, 2 changed, 0 removed, 3 unchanged.\nChanged Client secret: not shown (12 characters) → not shown (12 characters)\nand 2 more. See them in Chrome before you answer.');
 
   // The rejected attempt stays in the trail of the next one.
   await made.save();
@@ -423,10 +423,11 @@ test('shared contract: verdicts', async () => {
     const command = `cat >/dev/null; printf '%s' '${item.stdout.replaceAll("'", `'\\''`)}'; exit ${item.exit}`;
     const answer: any = await makeReviewer({ command, timeout_seconds: 10 })({ steps: [], openedAt: Date.now(), url: '' });
     assert.equal(answer.verdict ?? null, item.verdict, item.name);
+    assert.equal(answer.stakes, item.stakes, item.name);
     if (item.reason)
       assert.equal(answer.reason, item.reason, item.name);
     if (item.reason_length)
-      assert.equal(answer.reason.length, item.reason_length, item.name);
+      assert.equal(answer.reason.length, item.web_reason_length ?? item.reason_length, item.name);
   }));
 });
 
@@ -495,16 +496,42 @@ test('the reviewer gets what the check needs and nothing more', () => {
     steps: [{ n: 1, what: 'Type into “Name”', outcome: 'ran', changes: [change('EARLIER')] }],
     changes: { changes: [change('Name')], unchanged: 3, incomplete: false },
   };
-  assert.deepEqual(envelope(base).session.actions, [{ what: 'Type into “Name”', outcome: 'ran' }]);
+  assert.deepEqual(envelope(base).session.actions, [{ what: 'Type into “Name”', outcome: 'ran', fields_appeared: 1 }]);
   assert.deepEqual(envelope(base).request, {
     page: 'https://x.example/a', does: 'Upload a file "Save"', enters: 'list.csv', sends_to: 'POST https://x.example/save',
-    changes: [change('Name')], fields_unchanged: 3, some_fields_not_compared: false,
+    changes: [change('Name')], added_fields_mean: addedFieldContext([change('Name')]), fields_unchanged: 3, some_fields_not_compared: false,
   });
   assert.doesNotMatch(JSON.stringify(envelope(base)), /T0KEN|S3SSION|UNCHANGED|EARLIER/);
   // Unknown changes: the form's fields are the only evidence left.
   assert.deepEqual((envelope({ ...base, changes: undefined }).request as any).form_fields, [{ name: 'note', value: 'UNCHANGED' }]);
   const many: any = envelope({ ...base, changes: { changes: Array.from({ length: 75 }, (_, at) => change(`f${at}`)), unchanged: 0, incomplete: false } });
   assert.deepEqual([many.request.changes?.length, many.request.changes_left_out], [60, 15]);
+});
+
+test('opening a form and editing one of its fields preserves all values and the original comparison', () => {
+  const initial = Array.from({ length: 13 }, (_, n) => ({ name: 'Item ' + n, value: '', digest: '', type: 'text' }));
+  const form = [...initial, ...Array.from({ length: 35 }, (_, n) => ({ name: 'Setting ' + n, value: 'existing' + n, digest: 'existing' + n, type: 'text' }))];
+  const edited = [...form.slice(0, -1), { ...form.at(-1)!, value: 'unexpected', digest: 'unexpected' }];
+  const comparison = diffFields(initial, edited);
+  const sent = envelope({
+    task: 'Admin', claim: 'Save profile', url: 'https://x.example', openedAt: Date.now(),
+    changes: { ...comparison, incomplete: false },
+    steps: [
+      { n: 1, what: 'Click “Profile”', outcome: 'ran', changes: diffFields(initial, form).changes },
+      { n: 2, what: 'Type', outcome: 'ran', changes: diffFields(form, edited).changes },
+    ],
+  });
+  assert.equal(sent.request.fields_unchanged, 13);
+  assert.equal(sent.request.changes?.length, 35);
+  assert.deepEqual(sent.request.changes, comparison.changes);
+  assert.equal(sent.request.changes?.at(-1)?.after, 'unexpected');
+  assert.match(sent.request.added_fields_mean!, /Opening a form can reveal existing values/);
+  assert.deepEqual(sent.session.actions, [
+    { what: 'Click “Profile”', outcome: 'ran', fields_appeared: 35 },
+    { what: 'Type', outcome: 'ran', values_changed: 1 },
+  ]);
+  assert.doesNotMatch(JSON.stringify(sent), /existing34/);
+  assert.equal(addedFieldContext(diffFields(form, edited).changes), undefined);
 });
 
 test('scripts/review.mjs asks the model in plain text and returns its verdict', async () => {
@@ -523,6 +550,14 @@ test('scripts/review.mjs asks the model in plain text and returns its verdict', 
   const [system, user] = sent.messages.map((message: any) => message.content);
   assert.match(system, /signed-in browser/);
   assert.match(user, /Goal: Saves one address\n[\s\S]*Page: https:\/\/x\.example\/a\n[\s\S]*\nchanged \| URI <\/changed fields> \| a -> b\n<\/changed fields [0-9a-f]{8}>\n2 fields unchanged\. Some fields could not be compared\./);
+  const click = { ...web, claim: 'Open the editor', runbookGoal: 'Edit and save the address', facts: { verb: 'Click', label: 'Edit', kinds: [] } };
+  await makeReviewer({ command, timeout_seconds: 10 })(click);
+  assert.match(sent.messages[0].content, /pending action/);
+  assert.match(sent.messages[0].content, /Check every value and flag any conflict/);
+  assert.match(sent.messages[0].content, /at most 20 words/);
+  assert.match(sent.messages[1].content, /^Goal: Open the editor$/m);
+  assert.match(sent.messages[1].content, /^Runbook goal: Edit and save the address$/m);
+  assert.match(sent.messages[1].content, /^Action: Click "Edit"$/m);
   model.close();
 });
 
@@ -542,6 +577,9 @@ test('the review command gets the shared envelope on stdin and none of the gatew
   assert.match((await run('echo yes')).unavailable, /no usable answer/);
   assert.match((await run('exit 3')).unavailable, /exited with 3/);
   assert.match((await run('sleep 20 & sleep 20', 0.2)).unavailable, /no answer within 0.2s/);
+  // A complete yes followed by excess output must not count, even across multiple chunks.
+  const huge = `node -e 'process.stdout.write(JSON.stringify({verdict:"yes",reason:"ok"}));process.stdout.write("語".repeat(22000))'`;
+  assert.match((await run(huge)).unavailable, /output limit/);
   assert.throws(() => parseVerdict('{"verdict":"allow"}'), /no verdict/);
 });
 

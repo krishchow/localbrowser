@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { withoutValues } from '../src/action.ts';
 import { summarizeArgs } from '../src/audit.ts';
 import { loadConfig } from '../src/config.ts';
 import { roleForToken } from '../src/server.ts';
@@ -24,6 +25,12 @@ test('config refuses weak or shared secrets', () => {
   assert.throws(() => loadConfig({ ...good, EXTENSION_ID: 'nope' }), /EXTENSION_ID/);
   assert.throws(() => loadConfig({ ...good, REVIEW_KEY: 'op-cli://Team/item/key' }), error => /still a reference/.test(String(error)) && !/Team/.test(String(error)));
   assert.equal(loadConfig({ ...good, REVIEW_KEY: 'a-key' }).mcpPort, 8787);
+});
+
+test('an address keeps the names in its query and loses the values', () => {
+  assert.equal(withoutValues('https://a.example/x?role=admin&q=a%20b&q=c#top'), 'https://a.example/x?role=…&q=…#top');
+  assert.equal(withoutValues('https://a.example/x#access_token=abc'), 'https://a.example/x#…');
+  assert.equal(withoutValues('https://a.example/x'), 'https://a.example/x');
 });
 
 test('audit keeps typed text out of the log', () => {

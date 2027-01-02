@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 import { parse } from 'yaml';
 
 import { ACTION_KINDS } from './action.ts';
+import { isTrusted, validateTrusted } from './playbook.ts';
 import { validateRunbooks } from './runbookRepo.ts';
 
 import type { ReviewerConfig } from './reviewer.ts';
@@ -34,7 +35,12 @@ export type Rule = {
   effect: Effect;
 };
 
+// Independent of ordered rules. Each protected action needs one named ASK
+// step. A session site grant or an inline plan cannot satisfy this requirement.
+export type RunbookGate = { site: string, runbook: string, step: number, targets?: string[], actions?: string[] };
+
 export type Policy = {
+  runbook_gates?: RunbookGate[];
   default: Effect;
   approval_timeout_seconds: number;
   review_timeout_seconds: number;
@@ -46,13 +52,16 @@ export type Policy = {
   reviewer?: ReviewerConfig;
   // The repository with runbook files. Absent: the client writes the steps itself.
   runbooks?: RunbooksConfig;
+  // Repositories whose playbooks count when a skill brings one: see playbook.ts. Absent: none.
+  trusted_playbook_repos?: string[];
   // Labels that are signed off every time, whatever the rules, a session grant or a runbook say.
-  // Only a deny rule goes before it. Regular expressions, case-insensitive.
+  // Only a deny rule goes before it. Regular expressions, case-insensitive. In an auto step of a runbook the
+  // built-in entry is only a backup: see ownWord.
   always_ask: string[];
   rules: Rule[];
 };
 
-// Among the first four words, so "Bulk delete" too, and with an icon font's name before it ("delete_forever Delete").
+// The built-in words. Among the first four words, so "Bulk delete" too, and with an icon font's name before it ("delete_forever Delete").
 export const ALWAYS_ASK_LABELS = '^(\\S+\\s+){0,3}[^a-z\\s]*(save|delete|remove)(?![a-z])';
 
 export type Decision = { effect: Effect, rule: number | 'default' | 'always_ask' };
@@ -138,6 +147,7 @@ export function validatePolicy(raw: any): Policy {
     step_pictures: raw.step_pictures ?? DEFAULT_POLICY.step_pictures,
     reviewer: validateReviewer(raw.reviewer),
     runbooks: validateRunbooks(raw.runbooks),
+    trusted_playbook_repos: validateTrusted(raw.trusted_playbook_repos),
     always_ask: raw.always_ask ?? DEFAULT_POLICY.always_ask,
     // Leaving the rules out must not switch them off. An empty list does.
     rules: raw.rules ?? DEFAULT_POLICY.rules,
@@ -166,7 +176,45 @@ export function validatePolicy(raw: any): Policy {
     if (rule.effect === 'review' && !rule.actions?.length && !rule.targets?.length)
       throw new Error(`policy: rule ${index + 1} has the effect review, so it needs actions or targets`);
   });
+  if (raw.runbook_gates !== undefined) {
+    if (!Array.isArray(raw.runbook_gates))
+      throw new Error('policy: runbook_gates must be a list');
+    policy.runbook_gates = raw.runbook_gates.map(validateGate);
+  }
+  const eligible = policy.reviewer?.auto_steps;
+  // A name alone is a file of `runbooks`; owner/repo:name is a playbook in a skill.
+  const named = [...(policy.runbook_gates ?? []).map(gate => gate.runbook), ...(Array.isArray(eligible) ? eligible : [])];
+  if (!policy.runbooks && named.some(name => !name.includes(':')))
+    throw new Error('policy: runbook gates and named auto_steps need a runbooks repository');
+  const stranger = named.find(name => name.includes(':') && !isTrusted(policy, name));
+  if (stranger)
+    throw new Error(`policy: ${stranger} needs its repository in trusted_playbook_repos, in lower case`);
   return policy;
+}
+
+const validName = (name: unknown) => typeof name === 'string' && /^([a-z0-9_.-]+\/[a-z0-9_.-]+:)?[a-z0-9][a-z0-9._-]{0,80}$/i.test(name);
+
+function validateGate(raw: any): RunbookGate {
+  const { site, runbook, step, targets, actions, ...rest } = raw ?? {};
+  if (Object.keys(rest).length || typeof site !== 'string' || !/^[a-z0-9.-]+$/.test(site)
+    || siteOf('https://' + site) !== site || !validName(runbook) || !Number.isInteger(step) || step < 1 || step > 20)
+    throw new Error('policy: each runbook gate needs an exact site, runbook name and step (1 to 20)');
+  if (!targets && !actions)
+    throw new Error('policy: a runbook gate needs targets or actions');
+  if (targets !== undefined) {
+    if (!Array.isArray(targets) || !targets.length || !targets.every(x => typeof x === 'string' && x.trim()))
+      throw new Error('policy: gate targets must be a nonempty list of label patterns');
+    targets.forEach(pattern => new RegExp(pattern, 'i'));
+  }
+  if (actions !== undefined && (!Array.isArray(actions) || !actions.length || !actions.every(x => ACTION_KINDS.includes(x))))
+    throw new Error('policy: gate actions must be a nonempty list of known action kinds');
+  return raw;
+}
+
+export function autoStepsAllowed(policy: Policy, name?: string): boolean {
+  const enabled = policy.reviewer?.auto_steps;
+  // Only a saved runbook has a name. Steps that the client wrote itself always ask at a held click.
+  return !!name && (enabled === true || (Array.isArray(enabled) && enabled.includes(name)));
 }
 
 function validateReviewer(raw: any): ReviewerConfig | undefined {
@@ -181,8 +229,8 @@ function validateReviewer(raw: any): ReviewerConfig | undefined {
     throw new Error('policy: reviewer.timeout_seconds must be a number up to 300');
   if (on_no !== 'stop' && on_no !== 'ask')
     throw new Error('policy: reviewer.on_no must be stop or ask');
-  if (typeof auto_steps !== 'boolean')
-    throw new Error('policy: reviewer.auto_steps must be true or false');
+  if (typeof auto_steps !== 'boolean' && !(Array.isArray(auto_steps) && auto_steps.every(validName)))
+    throw new Error('policy: reviewer.auto_steps must be true or false or a list of runbook names');
   return command.trim() ? { command: command.trim(), timeout_seconds, on_no, ...(auto_steps ? { auto_steps } : {}) } : undefined;
 }
 
@@ -192,14 +240,29 @@ type Call = { role: Role, tool: string, readOnly: boolean, url: string, action?:
 const labelMatches = (patterns: string[], action: Call['action']) => [action?.label, action?.presses].some(label => label
   && patterns.some(pattern => [label, label.replace(/^[^\p{L}]+/u, '')].some(text => text && new RegExp(pattern, 'i').test(text))));
 
-// Whether the page is one where the policy asks each time, whatever rule came first.
-export const asksAlways = (policy: Policy, call: Call) => decideByRules({ ...policy, default: 'allow', rules: policy.rules.filter(rule => rule.effect === 'ask-always') }, call).effect === 'ask-always';
+// Whether the page is one where the policy asks each time, whatever rule came first. Also when that is the default
+// and no rule matches: always_ask must not make a button laxer than one it does not name.
+export const asksAlways = (policy: Policy, call: Call) => decideByRules(policy, call).effect === 'ask-always'
+  || decideByRules({ ...policy, default: 'allow', rules: policy.rules.filter(rule => rule.effect === 'ask-always') }, call).effect === 'ask-always';
+
+// Whether the user's own always_ask covers this button, and not only the built-in words. In an auto step a reviewer
+// that says what is at stake replaces the built-in words, also in a policy file that copied them from the example.
+export const ownWord = (policy: Policy, call: Call) => labelMatches(policy.always_ask.filter(pattern => pattern !== ALWAYS_ASK_LABELS), call.action);
 
 export function decide(policy: Policy, call: Call): Decision {
   const decision = decideByRules(policy, call);
   if (decision.effect !== 'deny' && labelMatches(policy.always_ask, call.action))
     return { effect: 'review', rule: 'always_ask' };
   return decision;
+}
+
+// Match the inspected target (including the submitter for Enter), never the
+// client's description. Both selectors, when supplied, have to match.
+export function requiredRunbook(policy: Policy, url: string, action: Call['action']): RunbookGate | undefined {
+  const site = siteOf(url);
+  return policy.runbook_gates?.find(gate => gate.site === site
+    && (!gate.targets || labelMatches(gate.targets, action))
+    && (!gate.actions || gate.actions.some(kind => action?.kinds.includes(kind))));
 }
 
 function decideByRules(policy: Policy, call: Call): Decision {

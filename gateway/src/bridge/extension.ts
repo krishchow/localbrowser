@@ -162,6 +162,12 @@ export class ExtensionBridge extends EventEmitter<{
     return result?.wasMinimized === true;
   }
 
+  // True while the extension still tries to get a tab of this session back.
+  async reconnecting(id: string): Promise<boolean> {
+    const result = await this.request('session.reconnecting', { sessionId: id }, 2000).catch(() => undefined);
+    return result?.reconnecting === true;
+  }
+
   // The Stop action from the gateway side: the extension detaches every session, the tabs stay.
   async stopAll(): Promise<void> {
     await this.request('sessions.stop');

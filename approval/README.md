@@ -16,7 +16,8 @@ Steps 1, 2, 6 and 7 belong to the medium. Steps 3 to 5 are this contract.
 
 - **Only a clear yes from a person acts.** The form came back accepted with `decision` equal to `approve`. Everything else does not act.
 - **The reviewer can stop, never approve**, with one exception, the next rule. What a no does is the operator's choice, `on_no`. With `stop`, nobody is asked, nothing runs, and the client gets the reason. With `ask`, the form shows the no and its reason, and the person decides. A yes always goes on to the person.
-- **A person can approve steps beforehand, in a runbook.** The person sees every step's text and approves the list for one session. For a step marked `auto`, the reviewer gets that text as `approved_step` (see [A runbook step](#a-runbook-step)), and a yes runs the action without asking, if the operator has switched that on. Each step gets one check. A no, no verdict, or anything the reviewer was not shown in full goes to the person, whatever `on_no` says. A step marked `ask`, or not marked, always goes to the person, and so does any button the operator lists in `always_ask`.
+- **A person can approve steps beforehand, in a runbook**. The person sees every step's text and approves the list for one session. The one exception is a runbook that a skill brings, when it is unchanged from the default branch of a repository the operator listed in `trusted_playbook_repos`: that list is the approval, and the person first sees such a runbook at a step that asks. For a step marked `auto`, the reviewer gets that text as `approved_step` (see [A runbook step](#a-runbook-step)), and a yes runs the action without asking, if the operator has switched that on and the reviewer does not call the click serious. Each step gets one check. A no, no verdict, or anything the reviewer was not shown in full goes to the person, whatever `on_no` says. A step marked `ask`, or not marked, always goes to the person, and so does any button the operator lists in `always_ask`.
+- **What is at stake is a question of its own.** A click that deletes or ends something, spends or moves money, sends a message to people or publishes to them, or gives someone access is serious, whatever its button is called and also when the step describes it exactly. Serious goes to the person, and so does a click the reviewer cannot weigh, with the reason in one sentence. The built-in words in `always_ask` (Save, Delete, Remove) are the backup for a reviewer that does not say.
 - **A reviewer that gives no usable answer decides nothing.** The person is asked, and the form says there is no verdict and why.
 - **Silence is not an answer.** A form that times out, is dismissed or cannot be shown does not act, and is not recorded as a rejection. Every form has a time limit that ends without further input.
 - **A form fits in four lines**, the question first, because that is all Claude Code shows. When there is more, a line says where it is. Text from a page, a client or a file cannot add lines.
@@ -31,7 +32,7 @@ A shell command, set by the operator as `reviewer.command` in the flow's policy 
 {"verdict": "yes", "reason": "one line"}
 ```
 
-`verdict` is `yes` or `no`, nothing else. Text around the object is ignored. The reason is made one line of at most 300 characters. What it prints on stderr is ignored. A non-zero exit, a timeout or any other output is no usable answer.
+`verdict` is `yes` or `no`, nothing else. For a runbook step there can be a third key, `stakes`: `ordinary`, `serious` or `unclear`. Any other value counts as not given. When the answer is yes and the stakes are not ordinary, the reason should say in one short sentence what the click would do if it were a mistake, because the person is shown it. Text around the object is ignored. The reason is made one line, and the prompt shows a long one on demand. All output together can be up to 64 KiB. What it prints on stderr is ignored. A non-zero exit, a timeout or any other output is no usable answer.
 
 ## The envelope
 
@@ -41,11 +42,17 @@ A shell command, set by the operator as `reviewer.command` in the flow's policy 
 | `flow` | The medium: `web` here, and `web-step` for [a runbook step](#a-runbook-step), which has its own fields |
 | `task` | What the client says the user asked for, or null. Unchecked. |
 | `goal` | What the client says this action is for, or null. Unchecked. |
+| `runbook_goal` | Optional for web reviews. The whole active step, which can take several actions. |
+| `action_status` | `pending` for a web review within a runbook. The click is still waiting for a decision. |
 | `session.open_minutes` | Minutes since the session opened, or null |
 | `session.actions` | Earlier steps, oldest first. Each has at least `what` and `outcome`. |
 | `request` | What the medium established about this action. Its shape depends on `flow`. |
 
 The JSON is for the command. How to word it for a model is the command's business. `gateway/scripts/review.mjs` turns it into plain text.
+
+For example, clicking Edit can open a script editor. The current `goal` can be “Open the editor” while the `runbook_goal` is “Replace the script and save.” The reviewer checks the target and all recorded changes for conflicts. Future edits and Save may still be outstanding. Upcoming steps are for the person reading the prompt and stay out of this comparison.
+
+In web reviews, `added` means a field had no match at the start of the comparison. Opening an existing form can reveal prefilled values. The field might also have been edited. The full comparison still includes those fields and their current values, subject to the usual redaction and size limits. When additions appear, `request.added_fields_mean` explains this and earlier actions may include counts of `fields_appeared` and `values_changed`. These counts show timing, without attributing an edit to any actor or sharing earlier values.
 
 `request.form_fields` holds all the form's fields when the changes could not be read.
 

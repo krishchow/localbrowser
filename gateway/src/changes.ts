@@ -187,6 +187,14 @@ export function diffFields(before: Field[], after: Field[], found?: (field: Fiel
   return { changes, unchanged };
 }
 
+// A control can appear when a page opens a prefilled form. Its original
+// value is unknown, and it may have been edited again before this reading.
+export function addedFieldContext(changes: Change[]): string | undefined {
+  return changes.some(change => change.kind === 'added')
+    ? 'Added fields had no match in the initial reading. Opening a form can reveal existing values. Their appearance alone cannot establish creation or manual entry.'
+    : undefined;
+}
+
 export function describeChange(change: Change): string {
   const show = (value: string | undefined) => value || 'empty';
   const field = `${change.field}${change.section ? ` (${change.section})` : ''}`;

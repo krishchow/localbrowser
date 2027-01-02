@@ -9,6 +9,8 @@ import { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { CallToolRequestSchema, ElicitResultSchema, ListToolsRequestSchema, isInitializeRequest } from '@modelcontextprotocol/sdk/types.js';
 
+import { PLAYBOOK_META } from './playbook.ts';
+
 import type { IncomingMessage, Server as HttpServer, ServerResponse } from 'node:http';
 import type { ClientPrompt } from './clientPrompt.ts';
 import type { Role } from './policy.ts';
@@ -17,6 +19,8 @@ import type { Toolbox } from './tools.ts';
 export type McpServerOptions = {
   port: number;
   tokens: Record<Role, string>;
+  // The stdio adapter's own. Without it nothing a client says about a playbook counts.
+  brokerToken?: string;
   toolbox: Toolbox;
   extension: { status: () => { connected: boolean, build: string }, reload: () => Promise<void> };
   policy: () => { rules: number, loaded_at: string, problem?: string };
@@ -41,6 +45,12 @@ export function roleForToken(tokens: Record<Role, string>, header: string | unde
       return role;
   }
   return undefined;
+}
+
+function fromBroker(expected: string | undefined, header: string | string[] | undefined): boolean {
+  const given = Buffer.from([header].flat()[0] ?? '');
+  const wanted = Buffer.from(expected ?? '');
+  return wanted.length > 0 && given.length === wanted.length && timingSafeEqual(given, wanted);
 }
 
 export function createMcpHttpServer(options: McpServerOptions): HttpServer {
@@ -158,13 +168,19 @@ function newServer(options: McpServerOptions, role: Role, stateful: boolean): Se
   const server = new Server({ name: 'localbrowser', version: '0.1.0' }, { capabilities: { tools: {} }, instructions: INSTRUCTIONS });
   server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: options.toolbox.list(role) }));
   server.setRequestHandler(CallToolRequestSchema, async (call, extra) => {
+    // Checked on each request, not once per connection: a session id alone must not carry it.
+    const meta = { ...call.params._meta };
+    if (!fromBroker(options.brokerToken, extra.requestInfo?.headers['x-localbrowser-broker']))
+      delete meta[PLAYBOOK_META];
     // A form can only travel back on a session's stream, and only to a client that shows forms.
     const elicitation = stateful ? server.getClientCapabilities()?.elicitation : undefined;
     const forms = !!elicitation && (Object.keys(elicitation).length === 0 || 'form' in elicitation);
     const client: ClientPrompt | undefined = forms
       ? async (form, { signal, timeoutMs }) => await extra.sendRequest({ method: 'elicitation/create', params: form }, ElicitResultSchema, { signal, timeout: timeoutMs })
       : undefined;
-    return await options.toolbox.call(role, call.params.name, call.params.arguments ?? {}, call.params._meta ?? {}, client);
+    if (client && server.getClientCapabilities()?.experimental?.['localbrowser/onePrompt'])
+      client.onePrompt = true;
+    return await options.toolbox.call(role, call.params.name, call.params.arguments ?? {}, meta, client);
   });
   return server;
 }

@@ -1,5 +1,7 @@
 // Settings from the environment. The gateway refuses to start without its secrets.
 
+import { createHmac } from 'node:crypto';
+
 import type { AnalysisConfig } from './analysis.ts';
 
 export type Config = {
@@ -7,6 +9,8 @@ export type Config = {
   bridgePort: number;
   callerToken: string;
   agentToken: string;
+  // Shows that a call came through the stdio adapter, which reads the same .env. Callers hold only CALLER_TOKEN.
+  brokerToken: string;
   extensionSecret: string;
   extensionId: string;
   policyPath: string;
@@ -39,6 +43,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     bridgePort: Number(env.BRIDGE_PORT ?? 8788),
     callerToken: secret('CALLER_TOKEN'),
     agentToken: secret('AGENT_TOKEN'),
+    brokerToken: createHmac('sha256', secret('EXTENSION_SECRET')).update('localbrowser stdio adapter').digest('hex'),
     extensionSecret: secret('EXTENSION_SECRET'),
     extensionId: env.EXTENSION_ID?.trim() ?? '',
     policyPath: env.POLICY_PATH ?? '/config/policy.yaml',

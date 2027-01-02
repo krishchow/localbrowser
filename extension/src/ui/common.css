@@ -334,6 +334,7 @@ body {
 
 /* localbrowser: what the gateway read from the page, in the approval prompt */
 .evidence {
+  overflow-wrap: anywhere;
   display: flex;
   flex-direction: column;
   gap: 12px;
@@ -436,6 +437,22 @@ body {
 .trail summary {
   cursor: pointer;
   font-weight: 600;
+}
+
+.queue {
+  margin-top: 6px;
+}
+
+.queue summary span {
+  display: block;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: normal;
+}
+
+.queue[open] summary span {
+  display: none;
 }
 
 .trail-step {

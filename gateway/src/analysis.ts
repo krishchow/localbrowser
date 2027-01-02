@@ -7,6 +7,8 @@
 // it is off until ANALYSIS_URL names a server you trust with them. Page text is part of what it
 // reads, so a hostile page could mislead it.
 
+import { withoutValues } from './action.ts';
+
 import type { ActionFacts } from './action.ts';
 import type { ChangeSet, Step } from './changes.ts';
 
@@ -57,7 +59,7 @@ export function toSend({ claim, facts, changes, steps, url }: AnalysisInput) {
   return {
     page,
     claim: claim ?? null,
-    action: facts ? { does: `${facts.verb}${facts.label ? ` "${facts.label}"` : ''}`, form: facts.form } : null,
+    action: facts ? { does: `${facts.verb}${facts.label ? ` "${facts.label}"` : ''}`, form: facts.form && { ...facts.form, action: withoutValues(facts.form.action) } } : null,
     changes: changes ? { list: changes.changes, fields_unchanged: changes.unchanged, some_fields_not_compared: changes.incomplete } : 'could not be read',
     steps: steps.map(({ n, what, outcome, changes }) => ({ n, what, outcome, changes })),
   };

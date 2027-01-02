@@ -192,6 +192,12 @@ export class ConnectionBroker {
     }));
   }
 
+  // Whether a tab of the session is open but disconnected for now.
+  reconnecting(id: number): boolean {
+    const session = this._sessions.get(id);
+    return !!session && this._registry.tabIdsOf(session).some(tabId => this._registry.ownedTab(tabId)?.reconnecting);
+  }
+
   private _didChangeActivity(): void {
     this._listeners.setEnabled(this._sessions.size > 0 || this._relayUrls.size > 0);
     // Chrome stops an idle service worker, and the sessions with it. A call of an extension API resets the idle timer.

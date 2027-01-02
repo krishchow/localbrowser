@@ -18,9 +18,15 @@
 import type { ClientSession } from './clientSession';
 
 const NON_DEBUGGABLE_SCHEMES = ['chrome:', 'edge:', 'devtools:'];
-// Retry briefly across redirects. Stop if Chrome keeps dropping the target.
+// Retry at once across redirects, and then slowly for as long as a sign-in can take. Chrome drops the debugger when
+// another extension shows a frame on the page, such as a password manager, and refuses it until that frame is gone.
 const RECOVERY_DELAYS_MS = [150, 350, 750];
+const SLOW_RETRY_MS = 2000;
+const RECOVERY_LIMIT_MS = 10 * 60_000;
+// Each of these shows the user that the debugger came and went.
+const MAX_DROPS = 10;
 const STABLE_MS = 3000;
+const SETUP_MS = 1000;
 
 export function isDebuggableUrl(url: string | undefined): boolean {
   return !NON_DEBUGGABLE_SCHEMES.some(scheme => url?.startsWith(scheme));
@@ -33,10 +39,14 @@ export class OwnedTab {
   private _attached = false;
   private _disposed = false;
   private _attempt = 0;
+  private _drops = 0;
+  private _lostAt = 0;
   private _attachedAt = 0;
   private _retry?: ReturnType<typeof setTimeout>;
   private _generation = 0;
   private _cancelled = false;
+  // Chrome's own pages refuse the debugger. The tab is announced again when it leaves one.
+  private _onChromePage = false;
 
   constructor(tab: chrome.tabs.Tab, session: ClientSession, announce: boolean) {
     this.tabId = tab.id!;
@@ -46,7 +56,7 @@ export class OwnedTab {
 
   async attach(requiredVersion: string): Promise<void> {
     await chrome.debugger.attach({ tabId: this.tabId }, requiredVersion);
-    if (this._disposed) {
+    if (this._disposed || this._cancelled) {
       await this._detachDebugger();
       throw new Error(`Tab ${this.tabId} is not owned by this client`);
     }
@@ -82,7 +92,9 @@ export class OwnedTab {
 
   didDetachDebugger(reason: string): void {
     if (this._attached && Date.now() - this._attachedAt >= STABLE_MS)
-      this._attempt = 0;
+      this._attempt = this._drops = 0;
+    if (!this._drops++)
+      this._lostAt = Date.now();
     this._setAttached(false);
     this._cancelRetry();
     this.session.tabDetached(this.tabId);
@@ -95,6 +107,23 @@ export class OwnedTab {
     this._retryLater();
   }
 
+  // The tab is open and still the client's, and Chrome will be asked again to connect it.
+  get reconnecting(): boolean {
+    // The client gets the page a moment after the debugger attaches.
+    if (this._attached)
+      return this._drops > 0 && Date.now() - this._attachedAt < SETUP_MS;
+    return !this._disposed && !this._cancelled && !this._onChromePage
+      && this._drops > 0 && this._drops <= MAX_DROPS && Date.now() - this._lostAt <= RECOVERY_LIMIT_MS;
+  }
+
+  // Chrome's Cancel ends debugging for the whole extension but names only the attached tabs, so a lost one is told here.
+  cancelRecovery(): void {
+    if (this._attached || !this._drops)
+      return;
+    this._cancelled = true;
+    this._cancelRetry();
+  }
+
   private _cancelRetry(): void {
     ++this._generation;
     clearTimeout(this._retry);
@@ -102,7 +131,7 @@ export class OwnedTab {
   }
 
   private _retryLater(): void {
-    if (this._disposed || this._cancelled || this._retry !== undefined || this._attempt >= RECOVERY_DELAYS_MS.length)
+    if (this._retry !== undefined || !this.reconnecting)
       return;
     const generation = this._generation;
     this._retry = setTimeout(async () => {
@@ -110,7 +139,7 @@ export class OwnedTab {
       const tab = await chrome.tabs.get(this.tabId).catch(() => undefined);
       if (tab && generation === this._generation)
         this.announce(tab);
-    }, RECOVERY_DELAYS_MS[this._attempt++]);
+    }, RECOVERY_DELAYS_MS[this._attempt++] ?? SLOW_RETRY_MS);
   }
 
   attachFailed(): void {
@@ -124,7 +153,8 @@ export class OwnedTab {
 
   // The debugger is attached to each tab that is announced to the client.
   announce(tab: chrome.tabs.Tab): void {
-    if (this._disposed || this._cancelled || this._announced || !isDebuggableUrl(tab.url))
+    this._onChromePage = !isDebuggableUrl(tab.url);
+    if (this._disposed || this._cancelled || this._announced || this._onChromePage)
       return;
     this._cancelRetry();
     this._announced = true;

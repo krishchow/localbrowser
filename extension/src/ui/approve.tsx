@@ -36,13 +36,14 @@ const Shot: React.FC<{ picture: Picture, alt: string }> = ({ picture, alt }) => 
 );
 
 const VERDICTS = {
-  matches: 'What happened matches the description.',
-  differs: 'What happened does not match the description.',
+  matches: 'Matches the plan',
+  differs: 'Reviewer thinks this action does not match',
   unclear: 'Not enough to compare.',
 };
 
 // The part of the page with the changed fields, never larger than life.
-const CloseUpView: React.FC<{ closeUp: NonNullable<Evidence['closeUp']> }> = ({ closeUp: { data, width, height, boxes, of } }) => {
+const CloseUpView: React.FC<{ closeUp: NonNullable<Evidence['closeUp']>, firstSeenOnly: boolean }> = ({ firstSeenOnly, closeUp: { data, width, height, boxes, of } }) => {
+  const description = firstSeenOnly ? 'newly seen' : 'changed';
   const around = 36;
   const top = Math.max(0, Math.min(...boxes.map(box => box.y)) - around);
   const bottom = Math.min(height, Math.max(...boxes.map(box => box.y + box.height)) + around);
@@ -51,10 +52,10 @@ const CloseUpView: React.FC<{ closeUp: NonNullable<Evidence['closeUp']> }> = ({ 
   const [w, h] = [right - left, bottom - top];
   return (
     <div>
-      <div className='evidence-title'>{of === 1 ? 'The changed field' : boxes.length < of ? `${boxes.length} of the ${of} changed fields` : `The ${of} changed fields`}, outlined in red on the page too</div>
+      <div className='evidence-title'>{of === 1 ? `The ${description} field` : boxes.length < of ? `${boxes.length} of the ${of} ${description} fields` : `The ${of} ${description} fields`}, outlined in red on the page too</div>
       <div className='evidence-close-up'>
         <div className='evidence-shot' style={{ maxWidth: w, aspectRatio: `${w} / ${h}` }}>
-          <img alt='The changed fields on the page' src={`data:image/jpeg;base64,${data}`} style={{ position: 'absolute', maxWidth: 'none', width: `${width / w * 100}%`, left: `${-left / w * 100}%`, top: `${-top / h * 100}%` }} />
+          <img alt={`The ${description} fields on the page`} src={`data:image/jpeg;base64,${data}`} style={{ position: 'absolute', maxWidth: 'none', width: `${width / w * 100}%`, left: `${-left / w * 100}%`, top: `${-top / h * 100}%` }} />
           {boxes.map((box, index) => <div key={index} className='evidence-box evidence-changed' style={{
             left: `${(box.x - left - 5) / w * 100}%`,
             top: `${(box.y - top - 5) / h * 100}%`,
@@ -67,30 +68,45 @@ const CloseUpView: React.FC<{ closeUp: NonNullable<Evidence['closeUp']> }> = ({ 
   );
 };
 
+const ReviewNote: React.FC<{ note: string }> = ({ note }) => {
+  const [expanded, setExpanded] = useState(false);
+  if (note.length <= 180)
+    return <>{note}</>;
+  const first = note.match(/^.{1,175}?[.!?](?= )/u)?.[0];
+  const space = note.lastIndexOf(' ', 160);
+  const preview = first ?? (space > 0 ? note.slice(0, space) : Array.from(note).slice(0, 160).join('')) + '…';
+  return <>
+    {expanded ? note : preview}{' '}
+    <button type='button' className='link-button' aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      {expanded ? 'Show less' : 'Show more'}
+    </button>
+  </>;
+};
+
 // How the page differs from before the client touched it, compared by the gateway.
 const ChangesView: React.FC<{ evidence: Evidence }> = ({ evidence: { trail, analysis } }) => (
   <>
+    {analysis && (
+      <div>
+        <div className='evidence-title'>Second opinion from {analysis.model}</div>
+        {analysis.verdict
+          ? <div className={`analysis analysis-${analysis.verdict}`}>{VERDICTS[analysis.verdict]}<ul className='evidence-reasons'>{analysis.notes?.map((note, index) => <li key={index}><ReviewNote note={note} /></li>)}</ul></div>
+          : <div className='muted'>Unavailable ({analysis.unavailable}).</div>}
+      </div>
+    )}
     {trail && (
       <div>
-        <div className='evidence-title'>What changed on the page, compared by the gateway</div>
+        <div className='evidence-title'>Form comparison</div>
         {trail.changes ? (
           <>
             <table className='evidence-table changes'><tbody>{trail.changes.changes.map((change, index) => <ChangeRow key={index} change={change} />)}</tbody></table>
             <div className='muted'>
-              {trail.changes.changes.length === 0 && 'No field was changed. '}
+              {trail.changes.changes.length === 0 && 'No form edits detected. '}
               {trail.changes.unchanged} {trail.changes.changes.length ? 'other ' : ''}field{trail.changes.unchanged === 1 ? '' : 's'} unchanged.
-              {trail.changes.incomplete && ' Some fields could not be compared.'} Only form fields are compared.
+              {trail.changes.incomplete && ' Some fields could not be compared.'} Custom editors may be missed.
             </div>
           </>
-        ) : <div className='muted'>Not known: no action has been taken on this page yet, or it could not be read.</div>}
-      </div>
-    )}
-    {analysis && (
-      <div>
-        <div className='evidence-title'>Second opinion from {analysis.model} (advice, can be wrong)</div>
-        {analysis.verdict
-          ? <div className={`analysis analysis-${analysis.verdict}`}>{VERDICTS[analysis.verdict]}<ul className='evidence-reasons'>{analysis.notes?.map((note, index) => <li key={index}>{note}</li>)}</ul></div>
-          : <div className='muted'>Not available: {analysis.unavailable}.</div>}
+        ) : <div className='muted'>No form comparison available.</div>}
       </div>
     )}
   </>
@@ -114,22 +130,45 @@ const StepsView: React.FC<{ trail: NonNullable<Evidence['trail']> }> = ({ trail 
 // What the gateway itself read from the page, kept apart from what the client says about it.
 const EvidenceView: React.FC<{ evidence: Evidence }> = ({ evidence }) => {
   const { facts, screenshot } = evidence;
+  const changes = evidence.trail?.changes?.changes ?? [];
+  const added = changes.filter(change => change.kind === 'added').length;
+  const changed = changes.filter(change => change.kind === 'changed').length;
+  const removed = changes.length - added - changed;
   const form = facts?.form;
   const extra = form ? [form.more ? `${form.more} more` : '', form.hidden ? `${form.hidden} hidden` : ''].filter(Boolean).join(', ') : '';
   return (
     <div className='evidence'>
-      {evidence.closeUp && <CloseUpView closeUp={evidence.closeUp} />}
+      {(evidence.formWarning || evidence.stakes) && <div className='analysis analysis-differs'>
+        {evidence.formWarning && <div>Check the hidden fields or selected values before approving.</div>}
+        {evidence.stakes && <div>{evidence.stakes === 'serious' ? 'The reviewer flagged serious consequences.' : 'The reviewer could not establish the consequences.'}</div>}
+      </div>}
+      {added > 0 && <div>
+        <div className='evidence-title'>{added} {added === 1 ? 'field' : 'fields'} first seen · {changed} {changed === 1 ? 'value' : 'values'} changed{removed > 0 && ` · ${removed} no longer seen`}</div>
+        <div className='muted'>“Added” means first seen since the initial view. Opening an existing form can reveal fields that already had values.</div>
+      </div>}
+      {evidence.closeUp && <CloseUpView closeUp={evidence.closeUp} firstSeenOnly={added > 0 && !changed} />}
       {evidence.claim && (
         <div>
           <div className='evidence-title'>How the client describes the target (not checked)</div>
           <div className='evidence-claim'>{evidence.claim}</div>
         </div>
       )}
+      {evidence.plan && <div>
+        <div className='evidence-title'>Runbook goal · Step {evidence.plan.number} of {evidence.plan.total}</div>
+        <div className='review-summary'>{evidence.plan.goal}</div>
+        {!!evidence.plan.upcoming.length && <details className='trail queue'>
+          <summary>
+            Next steps ({evidence.plan.upcoming.length})
+            <span className='muted'>{evidence.plan.upcoming[0]}</span>
+          </summary>
+          {evidence.plan.upcoming.map((step, i) => <p className='review-summary' key={i}>{step}</p>)}
+        </details>}
+      </div>}
       <ChangesView evidence={evidence} />
       {evidence.reasons.length > 0 && (
         <div>
           <div className='evidence-title'>Why you are asked</div>
-          <ul className='evidence-reasons'>{evidence.reasons.map((reason, index) => <li key={index}>{reason}</li>)}</ul>
+          <ul className='evidence-reasons'>{evidence.reasons.map((reason, index) => <li key={index}><ReviewNote note={reason} /></li>)}</ul>
         </div>
       )}
       {facts && (form || facts.input !== undefined) && (
@@ -280,15 +319,15 @@ const ApproveApp: React.FC = () => {
   if (review) {
     return (
       <Prompt title={title} from={from} footer={<>
-        <textarea className='review-note' rows={2} placeholder='Optional note back to the agent' value={note} onChange={event => setNote(event.target.value)} />
+        <textarea className='review-note' rows={2} maxLength={2000} aria-label='Optional note back to the agent' placeholder='Optional note back to the agent' value={note} onChange={event => setNote(event.target.value)} />
         <div className='prompt-buttons'>
           <Button variant='default' onClick={() => answer('deny')}>Reject</Button>
           <Button variant='primary' onClick={() => answer('once')}>Approve</Button>
         </div>
         <div className='prompt-small'>{left}</div>
       </>}>
-        {runbook && <div className='muted'>{details.source}. {details.explain} Approving also lets this session use {details.site}.</div>}
-        {!runbook && <div className='muted'>{facts ? 'The action is held until you answer.' : 'Asked for by the client, before it goes ahead.'} The page is in the window behind this one.</div>}
+        {runbook && <div className='muted'>{details.source && <>{details.source}. </>}{details.explain} Approving also lets this session use {details.site}.</div>}
+        {!runbook && <div className='muted'>{facts ? 'Approve only the action above.' : 'The client is asking before it proceeds.'} The page is behind this window.</div>}
         {details.summary && <div><div className='evidence-title'>{runbook ? 'The steps you approve' : 'What the client says (not checked)'}</div><div className='review-summary'>{details.summary}</div></div>}
         {details.evidence && <EvidenceView evidence={details.evidence} />}
       </Prompt>

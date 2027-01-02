@@ -54,6 +54,7 @@ export type CloseUp = Omit<Screenshot, 'box'> & { boxes: Box[], of: number };
 
 // Everything the prompt shows that the gateway itself established.
 export type Evidence = {
+  plan?: { number: number, total: number, goal: string, upcoming: string[] };
   facts?: ActionFacts;
   reasons: string[];
   // The client's own words: unverified.
@@ -67,6 +68,9 @@ export type Evidence = {
   analysis?: Analysis;
   // What the review command answered. A no gets here only with on_no: ask.
   reviewer?: Verdict;
+  // This is asked only because the yes did not say how serious the click is.
+  stakesMissing?: boolean;
+  formWarning?: boolean;
 };
 
 type Probe = {
@@ -296,6 +300,14 @@ export function shortUrl(url: string): string {
   } catch {
     return url.slice(0, 120) || 'this page';
   }
+}
+
+// The address with the names in its query and not what they hold, which can come from a hidden field.
+export function withoutValues(address: string): string {
+  const [whole, hash = ''] = address.split(/(?=#)/, 2);
+  const at = whole.indexOf('?');
+  const names = at < 0 ? [] : [...new Set(new URLSearchParams(whole.slice(at)).keys())];
+  return (at < 0 ? whole : `${whole.slice(0, at)}?${names.map(name => `${encodeURIComponent(name)}=…`).join('&')}`) + (hash.includes('=') ? '#…' : hash);
 }
 
 // A page that shows a dialog answers no script until the dialog is closed.

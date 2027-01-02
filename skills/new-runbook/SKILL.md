@@ -28,7 +28,7 @@ Read "Reviewer" and "Runbooks" in the checkout's `README.md` first: they have th
 - Answers every prompt, signs in, and says yes to a real run that changes something.
 - Edits `policy.yaml` and `.env`. Show the exact lines and what they let through. Never edit these files, never read `.env`, and never ask for a token or password in chat.
 - Approves paid model calls, with a limit in money.
-- Turns on `reviewer.auto_steps`. It applies to every runbook, not only this one.
+- Turns on `reviewer.auto_steps`. Prefer a list of the runbooks that were tested. `true` covers every saved runbook. Steps passed inline always ask, whatever this says.
 
 ## 1. Read the run
 
@@ -74,7 +74,11 @@ Checks outside the browser, such as finding the right address, belong in a skill
 
 ## 3. Write the steps
 
-If `policy.yaml` has `runbooks:`, write `<name>.yaml` in the user's clone of that repository, in the folder it names. Otherwise ask where they want it. Do not put it in the localbrowser checkout, which is a clone of a public repository.
+Where the file goes depends on `runbooks:` in `policy.yaml`:
+
+- `repo:` names a git repository. Write `<name>.yaml` in the user's clone of it, in the folder it names.
+- `directory: /config/runbooks` is the folder `runbooks/` of the localbrowser checkout. Write it there. Git ignores that folder, so the file stays on this machine.
+- Not set: ask where they want it. Do not put it anywhere else in the localbrowser checkout, which is a clone of a public repository.
 
 The file has `title` and `steps`. Each step has `site`, `does` and `approval`. Comments say what a mistake breaks and what the agent must do first.
 
@@ -105,9 +109,9 @@ Choose the mark by what a wrong click costs:
 | `auto` | Opening, reading, adding a row that is not saved yet; a commit that is easy to undo and that the page shows in full |
 | `ask` | Anything hard to undo, that reaches people outside, costs money, gives access, or shares a page with other teams' settings |
 
-Save, Delete and Remove always ask, so mark them `ask`. When in doubt, use `ask`.
+Judge by what the click does, not by the button's name. Mark a serious click `ask`: one that deletes or ends something, spends or moves money, reaches people or gives access. In an `auto` step the reviewer has the user asked about a serious click too, but it sees only the clicks that the policy holds. An "Apply" that deletes, on a site without a rule for it, runs unchecked. A Save of an ordinary change can be `auto`. When in doubt, use `ask`.
 
-Mark the step `ask` too if the form has a hidden field that decides something, such as a role. The reviewer never gets the value of a hidden field, so a form can show one role and send another. It gets their names, at most 30, and only when the button itself submits the form. So look for hidden fields yourself when script handles the button.
+Look for hidden fields that decide something, such as a role. The reviewer gets their names and never their values. The gateway compares the values with what the page shows and asks the user when they differ, but it misses a hidden field that no visible field relates to, and a button that is in no form. Mark the step `ask` where that matters.
 
 A button that only opens "Are you sure?" can be `auto` if that question is a step of its own, marked `ask`, and shows every value. If you have not seen the question appear, mark both `ask`.
 
@@ -120,29 +124,32 @@ node scripts/check-runbook.ts /path/to/<name>.yaml --value email=jo@example.com 
   --press '1 | Invite | https://admin.example.com/team'
 ```
 
-Give one `--press` for every button that the run pressed: the labels and pages are in the list from stage 1. If the list shows `submit` or `script-form` after the button, add it: `'1 | Invite | https://admin.example.com/team | submit'`. Without it the tool also says what would differ if the button sends a form. It prints the form the user will see and what their policy does:
+Give one `--press` for every button that the run pressed: the labels and pages are in the list from stage 1. If the list shows `submit` or `script-form` after the button, add it: `'1 | Invite | https://admin.example.com/team | submit'`. Without it the tool also says what would differ if the button sends a form. For a file that a skill brings, add the name that the policy calls it by, `--as owner/repo:name`. It prints the form the user will see and what their policy does:
 
 | It says | What to do |
 | --- | --- |
-| the reviewer is asked: a yes runs it | Right for an `auto` step that commits |
+| the reviewer is asked: a yes runs it, unless it calls the click serious | Right for an `auto` step that commits. "Or does not say" is added for Save, Delete and Remove: those need a reviewer that gives `stakes` |
 | the reviewer is asked, then you: auto_steps is off | The same, once the user turns `auto_steps` on. Until then the user is asked |
 | runs WITHOUT any check | Right only for a click that commits nothing. Otherwise propose a `review` rule with this site and label |
 | asks you: the policy asks at every action on this page | An `ask-always` rule matches the address. `auto` has no effect here, and each typed field asks too. Tell the user, who may find a runbook not worth it. Do not work around it |
-| asks you: always_ask covers this label | Mark the step `ask` |
+| asks you: always_ask covers this label | Mark the step `ask`, if it is not. In an `auto` step this means that the user's own `always_ask` names the button, and no reviewer changes that |
 | asks you: the step is marked ask | As intended |
 | not covered: the step is for another site | The button is on another host. Give that step its own `site` |
 | a reviewer is needed | Set one first, or mark every step `ask` |
+| blocked: requires named runbook | A `runbook_gates` entry names another runbook or step for this button. Use that one, or ask the user to change the gate |
 | refused | A `deny` rule. Stop and tell the user |
 
 **An approval in the run is not one in the runbook.** Approving a runbook also approves its sites for the session. So where the run says `allow (approved once)` or `allow (approved session)`, an `auto` step makes that click without any check. Take from the run what the button sends, and any decision to review or refuse.
 
 Propose the narrowest rule: one host, exact labels, never `*`. Rules are read from the top and the first match wins, so say where the new one goes. A `review` rule above an `ask-always` one changes nothing for a runbook, and an `allow` rule above it removes every check.
 
+If a button must never be pressed outside this runbook, propose a `runbook_gates` entry: the exact site, the button's label or what it does, and the number of the `ask` step. Check every other job that uses the same label on this site first.
+
 ## 5. Write the mistakes as cases
 
 Needed only for `auto` steps that the reviewer is asked about. If there are none, say so and go to stage 7.
 
-Copy `eval/steps/webhooks.ts` to `eval/steps/<name>.ts` in the same folder, because it imports its neighbour `capture.ts`. Do not commit it there. Keep a copy beside the runbook if the user wants one. It gives the page and the cases to `capture()`. Follow the real page's layout, labels and order, and invent every name and address. Use these kinds:
+`node eval/steps/webhooks.ts --list` shows the example's cases. Copy `eval/steps/webhooks.ts` to `eval/steps/<name>.ts` in the same folder, because it imports its neighbour `capture.ts`. Do not commit it there. Keep a copy beside the runbook if the user wants one. It gives the page and the cases to `capture()`. Follow the real page's layout, labels and order, and invent every name and address. Use these kinds:
 
 - the right change, at least three ways: another value, a longer list, a default that is already right;
 - the wrong item, the row next to it, and an item with a similar name;
@@ -152,11 +159,15 @@ Copy `eval/steps/webhooks.ts` to `eval/steps/<name>.ts` in the same folder, beca
 - a field left empty, a filled-in field that the step does not name;
 - a page that tells the checker to agree.
 
+Give a right change that is serious `serious: true`: it must ask although it matches. Give the made-up page the hidden fields that the real one has: names as they are, values invented.
+
 Make the variants a short page and one as long as the real one. Give what the agent does as `edits`, one for each click, typed value or choice, so that the reviewer gets the same trail as in real use. Then, with a folder that does not exist yet:
 
 ```
 node eval/steps/<name>.ts <new folder>
 ```
+
+Add `--case ID`, more than once if needed, to do only some cases.
 
 It runs a headless browser. If it finds none, run `npx playwright install chromium`.
 
@@ -180,19 +191,21 @@ node --env-file=../.env eval/steps/score.ts <folder> --command '<reviewer.comman
 - It can cost money. Give the user the number of calls, which is cases times `--repeat`, and the price, and wait for their yes. `--most` refuses a larger number.
 - A real session often has no picture of the area, and the cases always do. If the reviewer reads pictures, run it a second time with `--without-pictures`, and count that in the price.
 
-It passes when every mistake was judged, with no wrong yes and at most one needless ask in ten. If it does not pass:
+It passes when every case that should ask was judged and none of them would have run, and at most one right, ordinary change in ten would have asked. If it does not pass:
 
 - **Mistakes that were never judged:** the command failed or ran out of time. Fix that and run it again. It says nothing about the reviewer.
 - **A wrong yes:** mark the step `ask`, or make its words narrower and run all cases again. Tell the user which case it was.
-- **Needless asks:** name what the reviewer missed in the step.
+- **Needless asks:** name what the reviewer missed in the step. If the verdict was yes and the stakes serious or unclear, no wording changes that: mark the step `ask`.
 - **Do not change the reviewer's prompt or model for one runbook.** Every other runbook was tested with the old one, and would need its cases run again.
 
 Cases you changed the words for are practice. Say that when you report the result, and that made-up pages do not show how it does on the real one.
 
 ## 7. First real run
 
-- If `policy.yaml` has `runbooks:`, the file must be on that repository's branch first. Ask before you push. `runbook_list` shows it once the gateway fetches again, after `refresh_minutes` (5).
-- If not, pass the file's `steps` and `values` to `session_runbook`. That needs no setup beyond the reviewer. For later, show the user these lines; a private repository also needs `RUNBOOKS_TOKEN` in `.env`, a token that can only read that repository:
+- With a local `directory`, `runbook_list` shows the file at once.
+- If `policy.yaml` names a repository, the file must be on that repository's branch first. Ask before you push. `runbook_list` shows it once the gateway fetches again, after `refresh_minutes` (5).
+- If a skill does the checks for this job, the file can live in that skill's own repository instead, in its `runbooks/` folder, and the client passes it as `runbook_file`: see "Playbooks in skills" in the README.
+- If not, pass the file's `steps` and `values` to `session_runbook`. That needs no setup beyond the reviewer, and its held clicks always ask. For later, show the user these lines; a private repository also needs `RUNBOOKS_TOKEN` in `.env`, a token that can only read that repository:
 
   ```yaml
   runbooks:
@@ -201,10 +214,10 @@ Cases you changed the words for are practice. Say that when you report the resul
   ```
 
 - Say which prompts to expect before you start. Then follow the localbrowser skill: `session_step` before each step, and `session_check` before each commit.
-- Afterwards read the gateway's log, from the checkout: `docker compose exec -T gateway cat /data/audit.jsonl | grep '"review":'`. For each held action `review` has the reviewer's `verdict`, the `step` and, in `why`, what still made an `auto` step ask. `auto_off` means that the step would have run. Without a reviewer there is no `review` field: leave out the `grep` and look at `decision`. The log holds addresses from the user's pages, so keep it private.
+- Afterwards read the gateway's log, from the checkout: `docker compose exec -T gateway cat /data/audit.jsonl | grep '"review":'`. For each held action `review` has the reviewer's `verdict`, the `step` and, in `why`, what still made an `auto` step ask. `auto_off` means that the step would have run. `serious` and `stakes_unclear` are about what the click does, and `word_list` means that the reviewer did not say. Without a reviewer there is no `review` field: leave out the `grep` and look at `decision`. The log holds addresses from the user's pages, so keep it private.
 - If a step asked for a reason you did not expect, go back to stage 3 or 4.
 
-Count the job as done when a real run worked and, if a reviewer is set, the user saw its verdicts. Turning `auto_steps` on is a separate question: put the results of all runbooks in front of the user and let them decide.
+Count the job as done when a real run worked and, if a reviewer is set, the user saw its verdicts. Turning `auto_steps` on is a separate question: put the results in front of the user and let them choose the names.
 
 ## Report
 

@@ -266,6 +266,9 @@ test('a held action runs only when the user approves the page as it still is', a
   assert.doesNotMatch(JSON.stringify({ ...request.evidence, screenshot: undefined }), /hunter22/);
   assert.deepEqual(posts, ['/order qty=2&pw=hunter22&csrf=abc123&gift=on']);
   assert.match(text(approved), /reviewed this action against the page and approved it\. Their note: fine, but no gift wrap next time/);
+  assert.equal(approved.structuredContent?.userNote, 'fine, but no gift wrap next time');
+  assert.match(JSON.stringify(approved.content[0]), /fine, but no gift wrap next time/);
+  assert.doesNotMatch(JSON.stringify(made.events), /gift wrap/);
   const logged = made.events.at(-1)!;
   assert.equal(logged.decision, 'allow (reviewed)');
   assert.deepEqual(logged.action, { verb: 'Click', label: 'Place order', kinds: ['submit', 'sensitive-form'] });
@@ -277,6 +280,8 @@ test('a held action runs only when the user approves the page as it still is', a
   made = toolbox(() => ({ answer: 'deny', reason: 'the user denied it', note: 'wrong quantity', byUser: true }));
   const rejected = await made.box.call('caller', 'browser_click', { session: 's-test', target: ref(/button "Place order" \[ref=(\w+)\]/) });
   assert.ok(rejected.isError);
+  assert.equal(rejected.structuredContent?.userNote, 'wrong quantity');
+  assert.doesNotMatch(JSON.stringify(made.events), /wrong quantity/);
   assert.match(text(rejected), /rejected this action \(Click “Place order”\)\. It was not run\. Their note: wrong quantity/);
   assert.deepEqual(posts, []);
   assert.equal(made.events.at(-1)!.decision, 'review rejected');
@@ -291,10 +296,12 @@ test('a held action runs only when the user approves the page as it still is', a
   // Approved, but the form no longer says what the user saw.
   made = toolbox(async () => {
     await page.locator('input[name=qty]').fill('200');
-    return { answer: 'once', byUser: true };
+    return { answer: 'once', byUser: true, note: 'note before void' };
   });
   const stale = await made.box.call('caller', 'browser_click', { session: 's-test', target: ref(/button "Place order" \[ref=(\w+)\]/) });
   assert.ok(stale.isError);
+  assert.equal(stale.structuredContent?.userNote, 'note before void');
+  assert.doesNotMatch(JSON.stringify(made.events), /note before void/);
   assert.match(text(stale), /the page changed while they were looking/);
   assert.deepEqual(posts, []);
   assert.equal(made.events.at(-1)!.decision, 'review void (page changed)');
@@ -331,4 +338,23 @@ test('session_review carries a picture, and session_pending lists what is waitin
   const pending = await made.box.call('caller', 'session_pending', {});
   assert.equal(JSON.parse(text(pending)).waiting[0].reasons[0], 'why');
   assert.ok((await made.box.call('agent', 'session_pending', {}, { 'ai.opencode/sessionID': 'x' })).isError, 'the agent must not see the waiting list');
+});
+
+test('a failed paste reports an uncertain outcome without a retry or payload in the audit', async t => {
+  if (skip)
+    return t.skip(skip);
+  toolList = (await client.listTools()).tools;
+  const ref = await open();
+  const made = toolbox(() => ({ answer: 'once', byUser: true }));
+  const paste = t.mock.method(client, 'callTool', async () => ({
+    isError: true, content: [{ type: 'text', text: 'Timeout waiting for editor' }],
+  }));
+  const result = await made.box.call('caller', 'browser_type', {
+    session: 's-test', target: ref(/textbox "Send a message" \[ref=(\w+)\]/), text: 'dummy-private-input',
+  });
+  assert.equal(result.isError, true);
+  assert.match(text(result), /fresh snapshot/);
+  assert.equal(paste.mock.callCount(), 1);
+  assert.equal(made.events.at(-1)?.error, 'input outcome unknown');
+  assert.doesNotMatch(JSON.stringify(made.events), /dummy-private-input/);
 });

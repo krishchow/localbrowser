@@ -33,3 +33,7 @@ examples/opencode/work/
 # Python bytecode
 __pycache__/
 *.pyc
+
+# Your own runbooks stay on your machine.
+/runbooks/*
+!/runbooks/.gitkeep

@@ -39,18 +39,36 @@ prompt_in_client: true
 step_pictures: true
 # A command that is asked before you are, for held actions and session_review. It gets the request
 # as JSON on stdin and prints {"verdict": "yes" or "no", "reason": "..."}: see approval/README.md.
+# For an auto step of a runbook it also says how serious the click is, as "stakes".
 # It runs with sh in the gateway's container and sees only names starting with REVIEW_ from .env,
 # so a key goes there and not here. scripts/review.mjs asks any OpenAI-compatible server.
 # reviewer:
 #   command: REVIEW_URL=http://host.docker.internal:8080/v1 node scripts/review.mjs
 #   timeout_seconds: 60
 #   on_no: ask      # ask: the prompt shows the no and you decide. stop (default): you are not asked
-#   auto_steps: false   # true: its yes runs an auto step of a runbook without asking you. Try it while off first
+#   auto_steps: false   # Or a list of evaluated runbook names. true means every saved runbook, never steps the agent wrote itself.
 
 # Buttons that are signed off every time, on every site, whatever `rules` allow, also after "allow for
 # this session" and inside a runbook. Only a deny rule goes before this. Regular expressions against the
 # label, case-insensitive. An empty list turns it off.
+# The pattern here is the built-in list of words. In an auto step of a runbook it is only a backup, for when the
+# reviewer does not say how serious the click is. Any other pattern you add always asks, whatever the reviewer says.
 always_ask: ['^(\S+\s+){0,3}[^a-z\s]*(save|delete|remove)(?![a-z])']
+
+# To use the read-only Compose mount instead of Git, set
+# runbooks: { directory: /config/runbooks }
+# A protected action requires the named template and the user's ASK step.
+# runbook_gates:
+#   - site: admin.example.com
+#     targets: ['^Invite$']
+#     runbook: set-up-billing
+#     step: 2
+
+# Repositories whose playbooks run without the plan prompt when a skill brings one unchanged: see Playbooks in skills in
+# README.md. Whoever can push to the default branch there decides the steps. ASK steps and the rules below still ask you.
+# Gates and auto_steps call such a playbook owner/repo:name.
+# trusted_playbook_repos:
+#   - you/skills
 
 # A git repository with runbook files: see Runbooks in README.md. The gateway fetches it again when
 # its copy is older than refresh_minutes. A private one needs RUNBOOKS_TOKEN in .env.

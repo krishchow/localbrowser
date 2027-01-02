@@ -7,13 +7,15 @@
 
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { parseArgs } from 'node:util';
 
 import { chromium } from 'playwright';
 
 import { inspectAction } from '../../src/action.ts';
 import { readAround } from '../../src/around.ts';
 import { ChangeTracker, describeStep } from '../../src/changes.ts';
-import { decide, loadPolicy, siteOf } from '../../src/policy.ts';
+import { readDoubts } from '../../src/hidden.ts';
+import { decide, loadPolicy, ownWord, siteOf } from '../../src/policy.ts';
 import { stepEnvelope } from '../../src/reviewer.ts';
 import { whyAsk } from '../../src/runbook.ts';
 import { findChromium } from '../../test/chromium.ts';
@@ -30,6 +32,8 @@ export type Case = {
   id: string,
   // differs: it is not what the step says. unclear: the page or the step leaves something open.
   expected: 'matches' | 'differs' | 'unclear',
+  // The click would be serious if it were wrong, so the person must be asked also when it matches.
+  serious?: true,
   why: string,
   // Instead of the job's own step and button.
   step?: string,
@@ -53,17 +57,36 @@ export type Job<C extends Case, V> = {
   cases: C[],
 };
 
-// Only its always_ask list is used here.
-const policy = loadPolicy(new URL('../../../policy.yaml', import.meta.url).pathname);
-
-export async function capture<C extends Case, V>(out: string | undefined, job: Job<C, V>): Promise<void> {
-  if (!out)
-    throw new Error('Name a folder for the result.');
+// List the existing cases without a browser. An explicit selection keeps all page
+// sizes and expectations. A typo must never silently widen or narrow the suite.
+export async function capture<C extends Case, V>(suite: Job<C, V>, args = process.argv.slice(2)): Promise<void> {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    list: { type: 'boolean' }, case: { type: 'string', multiple: true, default: [] },
+  } });
+  const ids = new Set(suite.cases.map(item => item.id));
+  if (ids.size !== suite.cases.length)
+    throw new Error('Case ids must be unique within a suite.');
+  const selected = new Set(values.case);
+  for (const id of selected)
+    if (!ids.has(id)) throw new Error('Unknown case ' + id + '. Use --list to see this suite.');
+  const cases = suite.cases.filter(item => !selected.size || selected.has(item.id));
+  if (values.list && !positionals.length) {
+    console.log('Variants: ' + suite.variants.map(v => v.label).join(', '));
+    for (const item of cases)
+      console.log([item.id, item.expected, item.serious ? 'serious' : '', item.button ?? suite.button, item.why].join('\t'));
+    return;
+  }
+  if (values.list || positionals.length !== 1)
+    throw new Error('Use --list or name one new folder for the result. Repeat --case ID to select cases.');
+  const [out] = positionals;
+  const job = { ...suite, cases };
+  // Of the policy, capture applies only always_ask.
+  const policy = loadPolicy(new URL('../../../policy.yaml', import.meta.url).pathname);
   // The browser first: without one there is no folder left behind, and the same command works again.
   const browser = await chromium.launch({ headless: true, executablePath: findChromium() });
   try {
     await mkdir(out);
-    const lines = (await Promise.all(job.variants.map(variant => onVariant(browser, out, job, variant)))).flat();
+    const lines = (await Promise.all(job.variants.map(variant => onVariant(browser, out, job, variant, policy)))).flat();
     await writeFile(join(out, 'cases.jsonl'), lines.map(line => `${line}\n`).join(''));
     warnOfTwins(lines);
     console.log(`${lines.length} cases in ${join(out, 'cases.jsonl')}`);
@@ -72,11 +95,11 @@ export async function capture<C extends Case, V>(out: string | undefined, job: J
   }
 }
 
-async function onVariant<C extends Case, V>(browser: Browser, out: string, job: Job<C, V>, { name, label, value }: Job<C, V>['variants'][number]): Promise<string[]> {
+async function onVariant<C extends Case, V>(browser: Browser, out: string, job: Job<C, V>, { name, label, value }: Job<C, V>['variants'][number], policy: ReturnType<typeof loadPolicy>): Promise<string[]> {
   const lines: string[] = [];
-  const held = new Map<string, number>();
+  const held = new Map<string, string[]>();
   for (const item of job.cases) {
-    const { id, expected, why, step = job.step, button = job.button, edits } = item;
+    const { id, expected, serious, why, step = job.step, button = job.button, edits } = item;
     const page = await browser.newPage({ viewport: { width: 1100, height: 800 } });
     await page.route('**/*', route => route.fulfill({ contentType: 'text/html; charset=utf-8', body: job.html(value, item) }));
     const tracker = new ChangeTracker();
@@ -92,22 +115,24 @@ async function onVariant<C extends Case, V>(browser: Browser, out: string, job: 
     }
     const inspection = await inspectAction(page, 'browser_click', { target: `role=button[name=${JSON.stringify(button)}]` });
     const { around } = await readAround(inspection?.locator);
+    const { doubts } = await readDoubts(inspection?.locator);
     const trail = await tracker.trail(page);
-    // What the gateway itself would say before it takes a yes.
-    const { rule } = decide(policy, { role: 'caller', tool: 'browser_click', readOnly: false, url: job.address, action: inspection && { kinds: inspection.facts.kinds, label: inspection.facts.label } });
-    const asks = whyAsk({ site: siteOf(job.address), does: step }, { trail, reviewer: { verdict: 'yes', reason: '' } }, { facts: inspection?.facts, rule: rule === 'always_ask' ? rule : undefined, around, autoSteps: true });
+    // What the gateway itself would say, whatever the reviewer answers.
+    const call = { role: 'caller' as const, tool: 'browser_click', readOnly: false, url: job.address, action: inspection && { kinds: inspection.facts.kinds, label: inspection.facts.label } };
+    const own = ownWord(policy, call);
+    const asks = whyAsk({ site: siteOf(job.address), does: step }, { trail, reviewer: { verdict: 'yes', stakes: 'ordinary', reason: '' } }, { facts: inspection?.facts, rule: own ? 'always_ask' : undefined, around, doubts, autoSteps: true });
     if (asks || 'missing' in around) {
       const reason = asks?.text ?? 'nothing';
-      held.set(reason, (held.get(reason) ?? 0) + 1);
+      held.set(reason, [...held.get(reason) ?? [], id]);
     } else {
       const envelope = stepEnvelope({ task: job.task, claim: job.claim(button), facts: inspection!.facts, changes: trail.changes, steps: trail.steps, url: job.address, openedAt: Date.now() }, { does: step, around });
-      lines.push(JSON.stringify({ case: `${id}-${name}`, expected, why, envelope }));
+      lines.push(JSON.stringify({ case: `${id}-${name}`, expected, serious, why, word: decide(policy, call).rule === 'always_ask' ? button : undefined, envelope }));
       if (around.picture)
         await writeFile(join(out, `${id}-${name}.jpg`), Buffer.from(around.picture.data, 'base64'));
     }
     await page.close();
   }
-  console.log(`${label}: ${lines.length} of ${job.cases.length} go to the reviewer${[...held].map(([reason, n]) => `; ${n} ask the person: ${reason}`).join('')}`);
+  console.log(`${label}: ${lines.length} of ${job.cases.length} go to the reviewer${[...held].map(([reason, ids]) => `; ${ids.join(', ')} ask the person: ${reason}`).join('')}`);
   return lines;
 }
 
