@@ -13,7 +13,7 @@ to make automated traffic look human.
 - **No evasion.** No stealth, fingerprint changes, proxy rotation or challenge solving. A site
   that refuses automated agents stays refused, and the tools say so.
 - **No decisions by the agent.** An approval or a sign-off is answered by a person, in the
-  browser or in the client they are sitting at. If you switch on `reviewer.auto_steps`, your reviewer
+  browser or in the client they are sitting at. If you set `reviewer.can_approve`, your reviewer
   command can answer for you at the `auto` steps of a saved runbook that you approved, or that comes from a repository you listed in
   `trusted_playbook_repos`. It is off by default.
 
@@ -60,11 +60,11 @@ to make automated traffic look human.
   the client said, and typed and changed values, except passwords, card numbers and one-time codes as far as
   they can be recognized. Where that goes depends on the command you set. With `on_no: stop` its no keeps an
   action from you. Its yes approves nothing, except at an `auto` step of a runbook once you switch on
-  `auto_steps`: then a wrong yes runs the action. It is off unless you set it up.
+  `can_approve`: then a wrong yes runs the action. It is off unless you set it up.
 - **The check of a runbook step has blind spots.** The reviewer is never sent the value of a hidden field,
   only names. The gateway compares the values with what the page shows and asks you when they differ, but it misses a
   field that nothing on the page relates to, and a button that is in no form. The reviewer does not see changes in plain text either. Mark a step `ask` where that matters. For an `auto` step the
-  reviewer also gets the visible text around the button and a picture of it, whether `auto_steps` is on or not.
+  reviewer also gets the visible text around the button and a picture of it, whether `can_approve` is on or not.
 - **In an `auto` step, a click that your policy does not hold runs unchecked**, and approving a runbook lets
   the session use the sites it names. Whoever can push to your runbook repository can change the steps, so
   read them each time. Repositories in `trusted_playbook_repos` are the exception you make yourself: a published runbook

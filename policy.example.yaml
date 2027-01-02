@@ -46,7 +46,8 @@ step_pictures: true
 #   command: REVIEW_URL=http://host.docker.internal:8080/v1 node scripts/review.mjs
 #   timeout_seconds: 60
 #   on_no: ask      # ask: the prompt shows the no and you decide. stop (default): you are not asked
-#   auto_steps: false   # Or a list of evaluated runbook names. true means every saved runbook, never steps the agent wrote itself.
+#   can_approve: false  # Let its yes stand for yours at a held click in an `auto` step. Give a list of tested runbook names.
+#                       # true means every saved runbook, never steps the agent wrote itself. It was called auto_steps before.
 
 # Buttons that are signed off every time, on every site, whatever `rules` allow, also after "allow for
 # this session" and inside a runbook. Only a deny rule goes before this. Regular expressions against the
@@ -66,7 +67,7 @@ always_ask: ['^(\S+\s+){0,3}[^a-z\s]*(save|delete|remove)(?![a-z])']
 
 # Repositories whose playbooks run without the plan prompt when a skill brings one unchanged: see Playbooks in skills in
 # README.md. Whoever can push to the default branch there decides the steps. ASK steps and the rules below still ask you.
-# Gates and auto_steps call such a playbook owner/repo:name.
+# Gates and can_approve call such a playbook owner/repo:name.
 # trusted_playbook_repos:
 #   - you/skills
 

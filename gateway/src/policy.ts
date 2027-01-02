@@ -181,11 +181,11 @@ export function validatePolicy(raw: any): Policy {
       throw new Error('policy: runbook_gates must be a list');
     policy.runbook_gates = raw.runbook_gates.map(validateGate);
   }
-  const eligible = policy.reviewer?.auto_steps;
+  const eligible = policy.reviewer?.can_approve;
   // A name alone is a file of `runbooks`; owner/repo:name is a playbook in a skill.
   const named = [...(policy.runbook_gates ?? []).map(gate => gate.runbook), ...(Array.isArray(eligible) ? eligible : [])];
   if (!policy.runbooks && named.some(name => !name.includes(':')))
-    throw new Error('policy: runbook gates and named auto_steps need a runbooks repository');
+    throw new Error('policy: runbook gates and names in reviewer.can_approve need a runbooks repository');
   const stranger = named.find(name => name.includes(':') && !isTrusted(policy, name));
   if (stranger)
     throw new Error(`policy: ${stranger} needs its repository in trusted_playbook_repos, in lower case`);
@@ -211,8 +211,9 @@ function validateGate(raw: any): RunbookGate {
   return raw;
 }
 
-export function autoStepsAllowed(policy: Policy, name?: string): boolean {
-  const enabled = policy.reviewer?.auto_steps;
+// Whether a yes of the reviewer stands for the user's at a held click in an `auto` step of this runbook.
+export function reviewerCanApprove(policy: Policy, name?: string): boolean {
+  const enabled = policy.reviewer?.can_approve;
   // Only a saved runbook has a name. Steps that the client wrote itself always ask at a held click.
   return !!name && (enabled === true || (Array.isArray(enabled) && enabled.includes(name)));
 }
@@ -220,18 +221,21 @@ export function autoStepsAllowed(policy: Policy, name?: string): boolean {
 function validateReviewer(raw: any): ReviewerConfig | undefined {
   if (raw === undefined || raw === null)
     return undefined;
-  const { command = '', timeout_seconds = 60, on_no = 'stop', auto_steps = false, ...others } = typeof raw === 'object' ? raw : { invalid: raw };
+  const { command = '', timeout_seconds = 60, on_no = 'stop', auto_steps, can_approve = auto_steps ?? false, ...others } = typeof raw === 'object' ? raw : { invalid: raw };
   if (Object.keys(others).length)
-    throw new Error(`policy: reviewer takes command, timeout_seconds, on_no and auto_steps, not ${Object.keys(others).join(', ')}`);
+    throw new Error(`policy: reviewer takes command, timeout_seconds, on_no and can_approve, not ${Object.keys(others).join(', ')}`);
+  // auto_steps is the name it had before.
+  if (auto_steps !== undefined && raw.can_approve !== undefined)
+    throw new Error('policy: reviewer.auto_steps is the old name of can_approve, so give only can_approve');
   if (typeof command !== 'string')
     throw new Error('policy: reviewer.command must be text');
   if (typeof timeout_seconds !== 'number' || !(timeout_seconds > 0 && timeout_seconds <= 300))
     throw new Error('policy: reviewer.timeout_seconds must be a number up to 300');
   if (on_no !== 'stop' && on_no !== 'ask')
     throw new Error('policy: reviewer.on_no must be stop or ask');
-  if (typeof auto_steps !== 'boolean' && !(Array.isArray(auto_steps) && auto_steps.every(validName)))
-    throw new Error('policy: reviewer.auto_steps must be true or false or a list of runbook names');
-  return command.trim() ? { command: command.trim(), timeout_seconds, on_no, ...(auto_steps ? { auto_steps } : {}) } : undefined;
+  if (typeof can_approve !== 'boolean' && !(Array.isArray(can_approve) && can_approve.every(validName)))
+    throw new Error('policy: reviewer.can_approve must be true or false or a list of runbook names');
+  return command.trim() ? { command: command.trim(), timeout_seconds, on_no, ...(can_approve ? { can_approve } : {}) } : undefined;
 }
 
 type Call = { role: Role, tool: string, readOnly: boolean, url: string, action?: { kinds: string[], label: string, presses?: string } };

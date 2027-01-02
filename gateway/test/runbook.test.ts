@@ -112,7 +112,7 @@ async function start(options: { answer?: () => ApprovalResult | Promise<Approval
   const box = new Toolbox({
     sessions: { playwrightTools: tools, get: () => session, byAgentSession: () => session, noteTabSelected: () => {}, setVisible: async () => false } as any,
     runbooks: new RunbookRepo(join(scratch, 'test-books'), '', () => {}),
-    policy: { ...DEFAULT_POLICY, default: 'allow', step_pictures: false, reviewer: { command: 'x', timeout_seconds: 60, on_no: 'stop', auto_steps: true }, runbooks: { directory: savedBooks }, ...options.policy },
+    policy: { ...DEFAULT_POLICY, default: 'allow', step_pictures: false, reviewer: { command: 'x', timeout_seconds: 60, on_no: 'stop', can_approve: true }, runbooks: { directory: savedBooks }, ...options.policy },
     approvals: { ask: async (request: ApprovalRequest) => { asked.push(request); return request.tool === 'session_runbook' ? (options.runbook ?? approve)() : (options.answer ?? reject)(); }, list: () => [] } as any,
     audit: { record: (event: any) => events.push(event) } as any,
     reviewer: async input => { reviewed.push(input); return await (options.verdict ?? (() => ({ verdict: 'yes', reason: 'fits' } as const)))(input); },
@@ -574,7 +574,7 @@ test('a step covers nothing on a page that always asks, nor what was approved wi
   const reviewer = { command: 'x', timeout_seconds: 60, on_no: 'stop' as const };
   const late = await on(html, { policy: { reviewer } });
   await late.begin(auto('Place the order'));
-  (late.box as any)._options.policy.reviewer = { ...reviewer, auto_steps: true };
+  (late.box as any)._options.policy.reviewer = { ...reviewer, can_approve: true };
   assert.ok((await late.click('#go')).isError);
   assert.match(late.held().at(-1)!.evidence!.reasons[0], /when you approved/);
   assert.deepEqual(await late.ran(), []);
@@ -588,14 +588,19 @@ test('auto is off unless the policy switches it on', async t => {
   assert.match(made.asked[0].explain!, /^AUTO: clicks run, risky ones ask you/);
   await made.call('session_step', { step: 1 });
   assert.ok((await made.press('Publish')).isError);
-  assert.match(made.held()[0].evidence!.reasons[0], /said yes, but auto steps are off/);
+  assert.match(made.held()[0].evidence!.reasons[0], /said yes, but your policy does not let it approve/);
   assert.deepEqual(posts, []);
-  assert.equal(validatePolicy({ reviewer: { command: 'x' } }).reviewer!.auto_steps, undefined);
-  assert.equal(validatePolicy({ reviewer: { command: 'x', auto_steps: true } }).reviewer!.auto_steps, true);
-  assert.throws(() => validatePolicy({ reviewer: { command: 'x', auto_steps: 'yes' } }), /auto_steps must be/);
+  assert.equal(validatePolicy({ reviewer: { command: 'x' } }).reviewer!.can_approve, undefined);
+  assert.equal(validatePolicy({ reviewer: { command: 'x', can_approve: true } }).reviewer!.can_approve, true);
+  assert.throws(() => validatePolicy({ reviewer: { command: 'x', can_approve: 'yes' } }), /can_approve must be/);
+  // The name it had before still works, and both at once are refused.
+  assert.equal(validatePolicy({ reviewer: { command: 'x', auto_steps: true } }).reviewer!.can_approve, true);
+  assert.equal(validatePolicy({ reviewer: { command: 'x', auto_steps: [] as string[] } }).reviewer!.can_approve?.toString(), '');
+  assert.throws(() => validatePolicy({ reviewer: { command: 'x', auto_steps: false, can_approve: true } }), /give only can_approve/);
+  assert.throws(() => validatePolicy({ reviewer: { command: 'x', auto_steps: 'yes' } }), /can_approve must be/);
 });
 
-test('steps that the client wrote itself never run on a yes, also with auto_steps on for every runbook', async t => {
+test('steps that the client wrote itself never run on a yes, also with can_approve on for every runbook', async t => {
   if (skip)
     return t.skip(skip);
   const made = await start();
@@ -682,7 +687,7 @@ test('a longer name than the one in the step is asked about', () => {
   assert.equal(found('[text "Title": "Spring sale 2026"]', 'Publish Spring sale.'), undefined);
   const facts = { verb: 'Click', label: 'Publish', kinds: [] } as any;
   const why = (title: string) => whyAsk({ site: 'x.example', does: 'Publish “Winter hours”.' }, { trail: { changes: { changes: [], unchanged: 1, incomplete: false }, steps: [], earlierSteps: 0 }, reviewer: { verdict: 'yes', reason: '' } },
-    { facts, rule: 4, autoSteps: true, doubts: [], around: { title: '', headings: [], levels: 3, text: `[text "Title": "${title}"]` } });
+    { facts, rule: 4, canApprove: true, doubts: [], around: { title: '', headings: [], levels: 3, text: `[text "Title": "${title}"]` } });
   assert.match(why('Winter hours (internal notes)')!.text, /more than the step says/);
   assert.equal(why('Winter hours'), undefined);
 });
@@ -760,7 +765,7 @@ test('the example runbooks can be used', () => {
 
 test('check-runbook says what happens at a button in a step', () => {
   const [auto, ask] = parseSteps([{ site: 'admin.example.com', does: 'Invite Jo.', approval: 'auto' }, { site: 'admin.example.com', does: 'Invite Al.' }]);
-  const policy = validatePolicy({ reviewer: { command: 'true', auto_steps: true }, rules: [
+  const policy = validatePolicy({ reviewer: { command: 'true', can_approve: true }, rules: [
     { sites: ['*'], urls: ['/blocked'], effect: 'deny' },
     { tools: ['act'], targets: ['^invite$'], effect: 'review' },
     { tools: ['act'], actions: ['submit'], effect: 'review' },
@@ -769,7 +774,7 @@ test('check-runbook says what happens at a button in a step', () => {
   const outcome = (...[policy, step, label, url, kinds]: Parameters<typeof outcomeOf>) => outcomeOf(policy, step, label, url, kinds, 'book');
   const at = (path: string) => `https://admin.example.com${path}`;
   assert.match(outcome(policy, auto, 'Invite', at('/team')), /^the reviewer is asked: a yes runs it/);
-  assert.match(outcome({ ...policy, reviewer: { ...policy.reviewer!, auto_steps: false } }, auto, 'Invite', at('/team')), /then you: auto_steps is off/);
+  assert.match(outcome({ ...policy, reviewer: { ...policy.reviewer!, can_approve: false } }, auto, 'Invite', at('/team')), /then you: reviewer\.can_approve does not name/);
   assert.match(outcome(policy, auto, 'Next', at('/team')), /WITHOUT any check/);
   assert.match(outcome(policy, auto, 'Next', at('/team'), ['submit']), /^the reviewer is asked/);
   // The review rule comes first, and the page still asks each time.
@@ -799,7 +804,7 @@ test('check-runbook shows the form and the buttons also when the policy has no r
   assert.throws(() => loadPolicy(scratch), /is a folder/);
   assert.match(run('--policy', scratch).stderr, /^policy: .* is a folder\..*\n$/);
   // Words of the user's own in an auto step are pointed out.
-  writeFileSync(join(scratch, 'own.yaml'), "reviewer: { command: x, auto_steps: true }\nalways_ask: ['^address$']\n");
+  writeFileSync(join(scratch, 'own.yaml'), "reviewer: { command: x, can_approve: true }\nalways_ask: ['^address$']\n");
   assert.match(run('--policy', join(scratch, 'own.yaml')).stdout, /2\. AUTO .*\n +If this step presses address, that always asks: mark it ask\./);
 });
 
@@ -1108,7 +1113,7 @@ function gatedPolicy() {
     writeFileSync(join(directory, name + '.yaml'), JSON.stringify({ title: name, steps }));
   return validatePolicy({
     default: 'allow', step_pictures: false, runbooks: { directory }, runbook_gates: [gate],
-    reviewer: { command: 'test', auto_steps: ['update'] },
+    reviewer: { command: 'test', can_approve: ['update'] },
     always_ask: [], rules: [{ targets: ['^publish$'], effect: 'review' }],
   });
 }
@@ -1120,7 +1125,7 @@ test('runbook gates validate sources, template numbers and action selectors', as
     { targets: undefined }, { actions: ['unknown'] }, { targets: ['('] }, { typo: true }])
     assert.throws(() => validate({ ...gate, ...change }));
   assert.throws(() => validatePolicy({ runbook_gates: [gate] }), /repository/);
-  assert.throws(() => validatePolicy({ reviewer: { command: 'x', auto_steps: ['*'] }, runbooks }), /auto_steps/);
+  assert.throws(() => validatePolicy({ reviewer: { command: 'x', can_approve: ['*'] }, runbooks }), /can_approve/);
   assert.throws(() => validatePolicy({ runbooks: { ...runbooks, repo: 'file:///bad' } }), /directory/);
   assert.throws(() => validatePolicy({ runbooks: { directory: 'relative' } }), /directory/);
   const policy = validate({ ...gate, actions: ['submit'] });
@@ -1162,7 +1167,7 @@ test('a protected click needs the approved named ASK step, even with site permis
   };
   const list = JSON.parse(text(await made.call('runbook_list')));
   assert.deepEqual(list.runbooks[1].parameters, ['title']);
-  assert.deepEqual(list.runbooks.map((r: any) => [r.name, r.auto_steps]), [['other', false], ['update', true]]);
+  assert.deepEqual(list.runbooks.map((r: any) => [r.name, r.reviewer_can_approve]), [['other', false], ['update', true]]);
   assert.deepEqual((await made.call('browser_snapshot')).structuredContent.runbookGates, [gate]);
   await blocked();
   await made.call('session_runbook', { steps: [auto('Publish Hello'), { site: gate.site, does: 'Save Hello' }] });
@@ -1198,7 +1203,7 @@ test('per-runbook AUTO applies only to an approved template and respects revocat
       : { runbook: name === 'revoked' ? 'update' : name, values: { title: 'Hello' } };
     await made.call('session_runbook', proposal);
     await made.call('session_step', { step: 1 });
-    if (name === 'revoked') (made.box as any)._options.policy.reviewer.auto_steps = [];
+    if (name === 'revoked') (made.box as any)._options.policy.reviewer.can_approve = [];
     const result = await made.press('Publish');
     assert.equal(!!result.isError, name !== 'update', name + ': ' + text(result));
     assert.equal(made.held().length, name === 'update' ? 0 : 1);

@@ -28,7 +28,7 @@ Read "Reviewer" and "Runbooks" in the checkout's `README.md` first: they have th
 - Answers every prompt, signs in, and says yes to a real run that changes something.
 - Edits `policy.yaml` and `.env`. Show the exact lines and what they let through. Never edit these files, never read `.env`, and never ask for a token or password in chat.
 - Approves paid model calls, with a limit in money.
-- Turns on `reviewer.auto_steps`. Prefer a list of the runbooks that were tested. `true` covers every saved runbook. Steps passed inline always ask, whatever this says.
+- Sets `reviewer.can_approve` (called `auto_steps` before), which lets the reviewer's yes stand for theirs. Prefer a list of the runbooks that were tested. `true` covers every saved runbook. Steps passed inline always ask, whatever this says.
 
 ## 1. Read the run
 
@@ -129,7 +129,7 @@ Give one `--press` for every button that the run pressed: the labels and pages a
 | It says | What to do |
 | --- | --- |
 | the reviewer is asked: a yes runs it, unless it calls the click serious | Right for an `auto` step that commits. "Or does not say" is added for Save, Delete and Remove: those need a reviewer that gives `stakes` |
-| the reviewer is asked, then you: auto_steps is off | The same, once the user turns `auto_steps` on. Until then the user is asked |
+| the reviewer is asked, then you: reviewer.can_approve does not name this runbook | The same, once the user adds the runbook to `can_approve`. Until then the user is asked |
 | runs WITHOUT any check | Right only for a click that commits nothing. Otherwise propose a `review` rule with this site and label |
 | asks you: the policy asks at every action on this page | An `ask-always` rule matches the address. `auto` has no effect here, and each typed field asks too. Tell the user, who may find a runbook not worth it. Do not work around it |
 | asks you: always_ask covers this label | Mark the step `ask`, if it is not. In an `auto` step this means that the user's own `always_ask` names the button, and no reviewer changes that |
@@ -217,7 +217,7 @@ Cases you changed the words for are practice. Say that when you report the resul
 - Afterwards read the gateway's log, from the checkout: `docker compose exec -T gateway cat /data/audit.jsonl | grep '"review":'`. For each held action `review` has the reviewer's `verdict`, the `step` and, in `why`, what still made an `auto` step ask. `auto_off` means that the step would have run. `serious` and `stakes_unclear` are about what the click does, and `word_list` means that the reviewer did not say. Without a reviewer there is no `review` field: leave out the `grep` and look at `decision`. The log holds addresses from the user's pages, so keep it private.
 - If a step asked for a reason you did not expect, go back to stage 3 or 4.
 
-Count the job as done when a real run worked and, if a reviewer is set, the user saw its verdicts. Turning `auto_steps` on is a separate question: put the results in front of the user and let them choose the names.
+Count the job as done when a real run worked and, if a reviewer is set, the user saw its verdicts. Adding the runbook to `can_approve` is a separate question: put the results in front of the user and let them choose the names.
 
 ## Report
 
